@@ -1,5 +1,7 @@
 You are performing a follow-up review of code changes made in response to earlier review findings.
 
+> **MANDATORY DELIVERABLE:** Your ONLY permitted file write in this phase is writing valid JSON to `./follow-up-review-result.json` (using `write_file` / file creation tool) in `{{var:cwd}}` before stopping. Do NOT re-run the full build or test suite (`validate` already ran — use `validation_evidence` below and targeted file reads). Printing a markdown approval summary to stdout without writing `./follow-up-review-result.json` is an automatic contract violation.
+
 ## CONTEXT
 
 {{var:WORKSPACE_CONSTRAINTS}}
@@ -144,9 +146,10 @@ This exemption is narrow: it applies only to the exact untracked paths listed, a
 
 ## CRITICAL RULES
 
-- This is a read-only review. Do not modify source code or create scratch files in the worktree.
+- This is a read-only review of source code — do not modify source code or create scratch files in the worktree; your ONLY permitted file write is creating `./follow-up-review-result.json` in `{{var:cwd}}`.
+- Do not re-run the full build/test suite (deterministic `validate` evidence is already provided above).
 - Do not switch git branches.
 - Do not ask questions.
-- Write `./follow-up-review-result.json` before stopping.
+- You MUST call your file-writing tool to create `./follow-up-review-result.json` before finishing your final response.
 - Markdown prose, stdout output, or comments cannot substitute for `./follow-up-review-result.json`.
 - If `./follow-up-review-result.json` already exists and needs revision (e.g. a second pass over your own review found something new), rewrite the entire file from scratch. Do not patch/diff-edit it — context-based patch tools are unreliable against large JSON arrays, since they require reproducing exact surrounding text; a failed or partial patch application can silently corrupt the file.
