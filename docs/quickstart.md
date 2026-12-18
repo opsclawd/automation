@@ -119,13 +119,11 @@ When exactly one Repository is enabled, `--repository-id` may be omitted. With m
 Useful run options:
 
 ```text
---execution-policy <policy> Execution policy: standard (fast lean path, default), strict (lean + architecture assurance)
+--execution-policy <policy> Execution policy: standard (fast lean path), strict (lean + architecture assurance)
 --strict                   Convenience shortcut for --execution-policy strict
 --base-branch <branch>     Override the Repository default branch.
---executor ts              TypeScript executor (default).
---executor bash            Deprecated emergency fallback.
 --verbose / --no-verbose   Control progress streaming.
---target-repo-root <path>  Use a target checkout's legacy/single-target state context.
+--target-repo-root <path>  Use a target checkout's single-target state context.
 ```
 
 On successful enqueue/start, the command emits JSON containing the Run UUID, display ID, repository identity, exit code, and status. Keep the UUID for management commands.
@@ -147,7 +145,6 @@ read_issue
 → quality-review
 → fix-review
 → follow-up-review
-→ compound
 → create-pr
 → wait-merge
 ```
@@ -166,7 +163,6 @@ read_issue
 → quality-review
 → fix-review
 → follow-up-review
-→ compound
 → create-pr
 → wait-merge
 ```
@@ -457,20 +453,6 @@ If a Repository path moves or becomes unavailable:
 5. Re-enable the Repository only after health is restored.
 
 See [Scheduler Recovery Operations](operations/scheduler-recovery.md) for the state machine, fencing rules, SQL inspection, and operator procedures.
-
-## Emergency legacy executor
-
-The Bash orchestrator is quarantined under `scripts/legacy/` and is not maintained as the default path:
-
-```bash
-pnpm --filter @ai-sdlc/api dev run \
-  --repository-id acme/api \
-  --target-repo-root /absolute/path/to/acme-api \
-  --issue 123 \
-  --executor bash
-```
-
-`--model`, `--agent-cli`, and `--script` exist for this fallback. They are rejected for `--executor ts`. Use the Bash path only for a deliberate emergency rollback and expect it to lack newer TypeScript-only orchestration behavior.
 
 ## Troubleshooting
 
