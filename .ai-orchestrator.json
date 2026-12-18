@@ -1,4 +1,5 @@
 {
+  "executionPolicy": "strict",
   "validation": {
     "commands": ["pnpm build", "pnpm lint", "pnpm typecheck", "pnpm test", "pnpm boundaries"],
     "tiers": [["pnpm build"], ["pnpm lint", "pnpm typecheck", "pnpm test", "pnpm boundaries"]],
@@ -8,10 +9,10 @@
   },
   "phases": {
     "skip": [],
-    "reviewConvergence": {
-      "maxIterations": 4
+    "implement": {
+      "exemptUndeclaredFiles": ["pnpm-lock.yaml"]
     },
-    "implement": { "exemptUndeclaredFiles": [] },
+    "reviewConvergence": { "maxIterations": 3 },
     "fixValidate": { "maxIterations": 2 },
     "architectureReview": { "maxCorrections": 2 }
   },
@@ -29,184 +30,111 @@
     "pollIntervalMs": 2000
   },
   "agent": {
-    "defaultProfile": "builder",
+    "defaultProfile": "gemini",
     "profiles": {
-      "architect": {
-        "runtime": "opencode",
-        "provider": "zai-coding-plan",
-        "model": "glm-5.1",
-        "timeoutMinutes": 30
-      },
-      "senior": {
-        "runtime": "opencode",
-        "provider": "ollama-cloud",
-        "model": "glm-5.1",
-        "timeoutMinutes": 30
-      },
-      "builder": {
-        "runtime": "opencode",
-        "provider": "minimax-coding-plan",
-        "model": "MiniMax-M2.7",
-        "timeoutMinutes": 30
-      },
-      "junior": {
-        "runtime": "opencode",
-        "provider": "opencode",
-        "model": "deepseek-v4-flash-free",
-        "timeoutMinutes": 30
-      },
-      "reviewer": {
-        "runtime": "antigravity",
-        "provider": "google",
-        "model": "gemini-3.5-flash-high",
-        "timeoutMinutes": 30
-      },
-      "task-reviewer": {
-        "runtime": "antigravity",
-        "provider": "google",
-        "model": "gemini-3.5-flash-low",
-        "timeoutMinutes": 30
-      },
-      "local": {
-        "runtime": "pi",
-        "provider": "crofai",
-        "model": "qwen3.6-27b",
-        "contextLimitTokens": 64000,
-        "promptBudgetTokens": 40000,
-        "outputBudgetTokens": 8000,
-        "timeoutMinutes": 30
-      },
-      "qwen": {
-        "runtime": "opencode",
-        "provider": "crofai",
-        "model": "qwen3.6-27b",
-        "timeoutMinutes": 30
-      },
-      "claude": {
+      "opus": {
         "runtime": "claude-code",
         "provider": "anthropic",
         "model": "opus",
         "timeoutMinutes": 30
       },
-      "claude-sonnet": {
+      "sonnet": {
         "runtime": "claude-code",
         "provider": "anthropic",
         "model": "sonnet",
         "timeoutMinutes": 30
       },
-      "claude-haiku": {
+      "haiku": {
         "runtime": "claude-code",
         "provider": "anthropic",
         "model": "haiku",
         "timeoutMinutes": 30
       },
+      "neon": {
+        "runtime": "antigravity",
+        "provider": "google",
+        "model": "gemini-4-neon-medium",
+        "timeoutMinutes": 45
+      },
       "gemini": {
         "runtime": "antigravity",
         "provider": "google",
-        "model": "gemini-3.5-flash-high",
+        "model": "gemini-4-hydrogen-medium",
+        "timeoutMinutes": 60
+      },
+      "gemini-low": {
+        "runtime": "antigravity",
+        "provider": "google",
+        "model": "gemini-4-hydrogen-low",
         "timeoutMinutes": 30
+      },
+      "luna": {
+        "runtime": "codex",
+        "provider": "openai",
+        "model": "gpt-6-luna",
+        "variant": "medium",
+        "timeoutMinutes": 45
       },
       "minimax": {
         "runtime": "opencode",
         "provider": "minimax-coding-plan",
         "model": "MiniMax-M3",
         "timeoutMinutes": 30
-      },
-      "glm": {
-        "runtime": "opencode",
-        "provider": "ollama-cloud",
-        "model": "glm-5.1",
-        "timeoutMinutes": 30
-      },
-      "deepseek": {
-        "runtime": "opencode",
-        "provider": "ollama-cloud",
-        "model": "deepseek-v4-pro",
-        "timeoutMinutes": 30
-      },
-      "mimo-pro": {
-        "runtime": "opencode",
-        "provider": "opencode-go",
-        "model": "mimo-v2.5-pro",
-        "timeoutMinutes": 30
-      },
-      "mimo": {
-        "runtime": "opencode",
-        "provider": "opencode",
-        "model": "mimo-v2.5-free",
-        "timeoutMinutes": 30
-      },
-      "codex-reviewer": {
-        "runtime": "codex",
-        "provider": "openai",
-        "model": "gpt-5.6-luna-medium",
-        "timeoutMinutes": 45
-      },
-      "codex-writer": {
-        "runtime": "codex",
-        "provider": "openai",
-        "model": "gpt-5.6-luna-medium",
-        "timeoutMinutes": 45
       }
     },
     "roles": {
-      "planner": { "profile": "architect", "fallback": "senior" },
-      "implementer": { "profile": "qwen", "fallback": "builder" },
-      "fixer": { "profile": "builder", "fallback": "junior" },
-      "critic": { "profile": "task-reviewer", "fallback": "junior" },
-      "task-agent": { "profile": "junior", "fallback": "builder" },
-      "pr-reviewer": { "profile": "gemini", "fallback": "junior" }
+      "planner": { "profile": "neon", "fallback": "gemini" },
+      "pr-reviewer": { "profile": "neon", "fallback": "gemini" },
+      "implementer": { "profile": "gemini", "fallback": "neon" },
+      "fixer": { "profile": "gemini", "fallback": "neon" },
+      "critic": { "profile": "neon", "fallback": "gemini" },
+      "task-agent": { "profile": "gemini-low", "fallback": "gemini" }
     },
     "phaseProfiles": {
       "plan-design": { "role": "planner" },
       "architecture-review": { "role": "pr-reviewer" },
-      "architecture-fix": { "role": "planner" },
+      "architecture-fix": { "role": "implementer" },
       "implement": { "role": "implementer" },
+      "spec-review": { "role": "critic" },
       "quality-review": { "role": "critic" },
-      "spec-review": {
-        "role": "critic",
-        "fallbackProfile": "codex-reviewer",
-        "fallbackTriggers": ["timeout", "quota_exceeded", "runtime_error"]
-      },
-      "follow-up-review": { "role": "critic" },
       "fix-review": { "role": "fixer" },
       "fix-validate": { "role": "fixer" },
-      "compound": { "role": "task-agent" },
+      "follow-up-review": { "role": "critic" },
       "create-pr": { "role": "task-agent" },
-      "result-writer": { "role": "critic" }
+      "result-writer": { "role": "task-agent" }
     },
     "pinnedRuntimeProfiles": {
-      "claude-code": {
-        "planner": "claude",
-        "pr-reviewer": "claude",
-        "implementer": "claude-sonnet",
-        "fixer": "claude-sonnet",
-        "critic": "claude-sonnet",
-        "task-agent": "claude-haiku"
-      },
       "antigravity": {
-        "planner": "gemini",
-        "pr-reviewer": "reviewer",
+        "planner": "neon",
+        "pr-reviewer": "neon",
         "implementer": "gemini",
         "fixer": "gemini",
-        "critic": "task-reviewer",
-        "task-agent": "task-reviewer"
+        "critic": "neon",
+        "task-agent": "gemini-low"
+      },
+      "claude-code": {
+        "planner": "opus",
+        "pr-reviewer": "opus",
+        "implementer": "sonnet",
+        "fixer": "sonnet",
+        "critic": "sonnet",
+        "task-agent": "haiku"
       },
       "codex": {
-        "planner": "codex-writer",
-        "pr-reviewer": "codex-reviewer",
-        "implementer": "codex-writer",
-        "fixer": "codex-writer",
-        "critic": "codex-reviewer",
-        "task-agent": "codex-writer"
+        "planner": "luna",
+        "pr-reviewer": "luna",
+        "implementer": "luna",
+        "fixer": "luna",
+        "critic": "luna",
+        "task-agent": "luna"
       },
       "opencode": {
-        "planner": "architect",
-        "pr-reviewer": "senior",
-        "implementer": "qwen",
-        "fixer": "builder",
-        "critic": "junior",
-        "task-agent": "junior"
+        "planner": "minimax",
+        "pr-reviewer": "minimax",
+        "implementer": "minimax",
+        "fixer": "minimax",
+        "critic": "minimax",
+        "task-agent": "minimax"
       }
     }
   }
