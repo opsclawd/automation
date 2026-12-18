@@ -19,7 +19,6 @@ ai/
 # Per-run orchestrator artifacts written at the repo/worktree root. These must
 # never be tracked: the validate phase rewrites *.headsha each run, which would
 # otherwise dirty the tree and trip the read-only phase mutation guards.
-# Canonical list: scripts/lib/artifacts.sh → orchestrator_artifact_paths()
 *.headsha
 /review-fix-plan.json
 /review-task-manifest.json
@@ -33,7 +32,6 @@ ai/
 /plan-review-passed.marker
 /review.md
 /task-manifest.json
-.review-context/
 .ai/
 changes/
 review-reports/
@@ -45,16 +43,18 @@ test-results/
 cache/
 .ai-orchestrator.local.json
 .ai-orchestrator.db
+.ai-orchestrator.sqlite
 .openclaw.db
 /orchestrator.sqlite
+*.sqlite-shm
+*.sqlite-wal
 /result.json
 /scratch-files.json
 task-*-complete.md
 
 # Stray agent/orchestrator scratch that has leaked into commits before
 # (full_diff.patch #161, review-plan-task-5.md #334). See #280/#314/#405.
-# Canonical exclude list lives in scripts/lib/artifacts.sh → orchestrator_artifact_paths();
-# these patterns are belt-and-suspenders against per-task scratch leaking from worktree roots.
+# Belt-and-suspenders against per-task scratch leaking from worktree roots.
 /full_diff.patch
 /diff.patch
 /diff.txt
