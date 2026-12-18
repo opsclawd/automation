@@ -2,7 +2,7 @@
 
 AI SDLC Orchestrator is a single-tenant control plane for moving approved GitHub issues through an auditable issue-to-reviewed-PR pipeline. It queues work explicitly, runs phase-specific AI agents, persists state and artifacts, enforces validation and review gates, and provides safe resume, cancel, recovery, and merge-readiness controls.
 
-The TypeScript orchestrator is the default and implemented execution path. The M1-M8 milestone arc is complete; the old Bash orchestrator remains available only as an emergency fallback.
+The orchestrator is implemented in TypeScript as a clean-architecture monorepo (`apps/` and `packages/`).
 
 ## What it does
 
@@ -37,6 +37,7 @@ The implemented canonical lean phase order is:
 ```text
 read_issue
 → plan-design
+→ [architecture-review]  (strict policy)
 → implement
 → validate
 → fix-validate
@@ -44,7 +45,6 @@ read_issue
 → quality-review
 → fix-review
 → follow-up-review
-→ compound
 → create-pr
 → wait-merge
 ```
@@ -174,29 +174,6 @@ Centralized repository runtimes additionally namespace mutable state by `owner/n
 
 Completed durable issue artifacts are archived under `ai/issues/<N>/` when the pipeline produces them.
 
-## Legacy Bash fallback
-
-The TypeScript executor is the default:
-
-```bash
-pnpm --filter @ai-sdlc/api dev run \
-  --repository-id owner/repo \
-  --target-repo-root /absolute/path/to/repo \
-  --issue 123
-```
-
-The quarantined Bash path is retained for emergency use only:
-
-```bash
-pnpm --filter @ai-sdlc/api dev run \
-  --repository-id owner/repo \
-  --target-repo-root /absolute/path/to/repo \
-  --issue 123 \
-  --executor bash
-```
-
-The Bash-specific `--model`, `--agent-cli`, and `--script` flags are rejected or ignored by the TypeScript path as documented in CLI help. The legacy scripts are not the source of truth for new behavior.
-
 ## Repository layout
 
 ```text
@@ -209,19 +186,20 @@ packages/
   domain/          pure domain types and invariants
   application/     use cases, ports, phase handlers, and executor policy
   infrastructure/  SQLite, Git, GitHub, validation, process, and agent adapters
-scripts/
-  legacy/          deprecated Bash orchestrator and poller
-  lib/__tests__/   Bash parity and shell regression tests
+prompts/           phase prompt templates
+scripts/           operational and comparison utilities
 ```
 
 ## Documentation
 
+- [`docs/README.md`](docs/README.md) — documentation map (current vs. historical).
 - [`CONTEXT.md`](CONTEXT.md) — canonical vocabulary, relationships, and lifecycle rules.
 - [`docs/quickstart.md`](docs/quickstart.md) — installation and operator workflows.
+- [`docs/onboarding-a-repository.md`](docs/onboarding-a-repository.md) — target repository readiness checklist.
+- [`docs/routing-policy.md`](docs/routing-policy.md) — model profiles, roles, and runtime pinning.
 - [`docs/operations/scheduler-recovery.md`](docs/operations/scheduler-recovery.md) — recovery state machine and procedures.
 - [`docs/product-direction.md`](docs/product-direction.md) — living product thesis and priorities.
 - [`docs/adr/`](docs/adr/) — accepted architecture decisions.
-- [`docs/prd.md`](docs/prd.md) and [`docs/milestone-stories.md`](docs/milestone-stories.md) — historical planning archives.
 
 ## Non-goals
 
