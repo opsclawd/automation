@@ -25,7 +25,7 @@ A single end-to-end orchestration attempt for one GitHub issue inside one Reposi
 _Avoid_: Job, execution, session
 
 **Phase**:
-A named stage within a Run (canonical lean sequence: `read_issue`, `plan-design`, `implement`, `validate`, `fix-validate`, `spec-review`, `quality-review`, `fix-review`, `follow-up-review`, `compound`, `create-pr`, `wait-merge`).
+A named stage within a Run (canonical lean sequence: `read_issue`, `plan-design`, optional `architecture-review` under `strict` policy, `implement`, `validate`, `fix-validate`, `spec-review`, `quality-review`, `fix-review`, `follow-up-review`, `create-pr`, `wait-merge`).
 _Avoid_: Stage
 
 **Step**:
@@ -41,7 +41,7 @@ A single, runtime-agnostic call to an AI agent with a prompt, producing artifact
 _Avoid_: Call, request, execution
 
 **Agent Runtime**:
-A concrete adapter that executes an Agent Invocation. The initial runtimes are `opencode` (frontier-model harness) and `pi` (local small-model harness, e.g. Qwen). Runtimes are interchangeable behind the `AgentPort` contract.
+A concrete adapter that executes an Agent Invocation. Supported runtimes are `opencode`, `pi`, `antigravity`, `claude-code`, and `codex`. Runtimes are interchangeable behind the `AgentPort` contract.
 _Avoid_: Backend, engine, executor
 
 **Agent Profile**:
@@ -78,11 +78,14 @@ _Avoid_: Output, result file
 
 ## Run lifecycle states
 
-- **RUNNING**: Active work in progress
-- **READY**: All reviews addressed, awaiting merge. Not terminal — new review activity reactivates into RUNNING. Subject to global timeout (→ CANCELLED).
-- **SUCCESS**: PR merged. Terminal.
-- **FAILED**: Unrecoverable failure or loop exhaustion. Terminal. Awaits user intervention.
-- **CANCELLED**: User-cancelled or timeout. Terminal.
+- **`queued`**: A Job exists, waiting for a Worker to claim it.
+- **`running`**: Active execution in progress.
+- **`waiting`**: Waiting for external PR review activity; eligible for reactivation.
+- **`blocked`**: Waiting for an external condition or explicit operator action.
+- **`needs_human_review`**: Automated review/fix policy exhausted; awaiting operator inspection.
+- **`passed`**: Run completed successfully. Terminal.
+- **`failed`**: Unrecoverable failure or loop exhaustion. Terminal.
+- **`cancelled`**: Operator-cancelled or timeout. Terminal.
 
 ## Flagged ambiguities
 

@@ -1,17 +1,31 @@
 # Contributing
 
-## Hotfix PRs and parity tests
+## Development setup
 
-When a hotfix PR cherry-picks commits from an open feature branch, those
-commits may include parity tests in
-`scripts/lib/__tests__/legacy-parity.bats`. This creates duplicate parity-test
-history across branches, causing conflicts during subsequent sync-merges of
-`main` into the feature branch.
+Requirements: Node.js 22+ (see `.nvmrc`) and pnpm 9+.
 
-**Rule:** Hotfix PRs that cherry-pick from an open branch must **not** include parity tests from that branch. Parity tests belong in the originating PR.
+```bash
+corepack enable
+pnpm install
+pnpm -r build
+```
 
-**If a hotfix genuinely needs parity tests (rare):** rebase the originating branch on top of the hotfix merge commit immediately after the merge, so the fork point advances past the cherry-picked commits and no conflicting append region exists.
+## Verification gates (required before opening a PR)
 
-**CI enforcement:** A CI check (`scripts/check-hotfix-parity-duplicate.sh`) runs
-on every `pull_request` event and blocks the merge when it detects parity-test
-invariant IDs that also appear in open PRs' branches.
+CI runs all five checks on every pull request. Run them locally before pushing:
+
+```bash
+pnpm -r build       # Build all workspace packages and apps
+pnpm -r typecheck   # TypeScript typecheck across all workspaces
+pnpm lint           # ESLint (--max-warnings=0)
+pnpm boundaries     # Clean Architecture layer & circular-dependency checks
+pnpm -r test        # Full test suite
+```
+
+## Architecture boundaries
+
+Dependencies flow inward only (`shared ← domain ← application ← apps/api`, with `infrastructure` importing application port contracts only and wired in `apps/api/src/compose.ts`). See [`AGENTS.md`](AGENTS.md) for the full set of boundary rules and conventions.
+
+## Local configuration
+
+Do not commit machine-specific model choices or webhook URLs to `.ai-orchestrator.json`. Put local overrides in `.ai-orchestrator.local.json` (gitignored).
