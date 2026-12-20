@@ -53,19 +53,19 @@
       "neon": {
         "runtime": "antigravity",
         "provider": "google",
-        "model": "gemini-4-neon-medium",
+        "model": "gemini-neon-medium",
         "timeoutMinutes": 45
       },
       "gemini": {
         "runtime": "antigravity",
         "provider": "google",
-        "model": "gemini-4-hydrogen-medium",
+        "model": "gemini-hydrogen-medium",
         "timeoutMinutes": 60
       },
       "gemini-low": {
         "runtime": "antigravity",
         "provider": "google",
-        "model": "gemini-4-hydrogen-low",
+        "model": "gemini-hydrogen-low",
         "timeoutMinutes": 30
       },
       "luna": {
