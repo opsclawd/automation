@@ -186,20 +186,20 @@ describe('Follow-up Review Correction Retry', () => {
     expect(completedEvents).toHaveLength(1);
   });
 
-  it('Witness 2: recovers from invalid enum "APPROVED" via schema rejection feedback and retry', async () => {
+  it('Witness 2: recovers from invalid enum "LGTM" via schema rejection feedback and retry', async () => {
     const artifacts = new FakeArtifactStore();
     const agent = new FakeAgentPort();
     const git = new FakeGitPort();
     const ctx = createMockContext(artifacts, agent, git);
     const findingId = await setupPrerequisites(ctx, artifacts);
 
-    // Initial attempt: writes JSON with invalid enum literal "APPROVED"
+    // Initial attempt: writes JSON with invalid enum literal "LGTM"
     agent.enqueue('follow-up-review', async () => {
       await artifacts.write({
         runId: 'run-1308',
         relativePath: 'follow-up-review-result.json',
         contents: JSON.stringify({
-          verdict: 'APPROVED',
+          verdict: 'LGTM',
           evaluations: [
             {
               finding_id: findingId,
@@ -263,16 +263,16 @@ describe('Follow-up Review Correction Retry', () => {
     expect(result.outcome).toBe('passed');
     expect(agent.invocations).toHaveLength(2);
 
-    // Verify feedback specifically quotes "APPROVED" as invalid
+    // Verify feedback specifically quotes "LGTM" as invalid
     const retryPromptRaw = await artifacts.read('run-1308', 'follow-up-review-retry-1-prompt.md');
-    expect(retryPromptRaw).toContain('"APPROVED"');
-    expect(retryPromptRaw).toContain('NOT a valid verdict literal');
+    expect(retryPromptRaw).toContain('"LGTM"');
+    expect(retryPromptRaw).toContain('Invalid enum value');
     expect(retryPromptRaw).toContain('APPROVE');
     expect(retryPromptRaw).toContain('REQUEST_CHANGES');
 
-    // Confirm production schema still strictly rejects APPROVED
+    // Confirm production schema still strictly rejects LGTM
     const schemaValidation = followUpReviewResultSchema.safeParse({
-      verdict: 'APPROVED',
+      verdict: 'LGTM',
       evaluations: [{ finding_id: 'f-1', resolved: true, evidence: 'ev' }],
     });
     expect(schemaValidation.success).toBe(false);
