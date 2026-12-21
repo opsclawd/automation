@@ -64,6 +64,44 @@ describe('postImplementationQualityReviewResultSchema', () => {
     }
   });
 
+  it('normalizes architecture-review category synonyms to quality-review categories', () => {
+    const parsed = postImplementationQualityReviewResultSchema.safeParse({
+      verdict: 'APPROVE',
+      findings: [
+        {
+          category: 'contract_conservation',
+          severity: 'low',
+          evidence: 'DTO field added',
+          rationale: 'Additive contract change',
+          minimal_correction: 'Keep optional',
+        },
+        {
+          category: 'provenance_layering',
+          severity: 'medium',
+          evidence: 'Provenance metadata',
+          rationale: 'Layer separation',
+          minimal_correction: 'Attach lineage',
+        },
+        {
+          category: 'witness_scenarios',
+          severity: 'low',
+          evidence: 'Missing scenario test',
+          rationale: 'Coverage gap',
+          minimal_correction: 'Add regression test',
+        },
+      ],
+    });
+
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.findings.map((f) => f.category)).toEqual([
+        'contract_change',
+        'data_integrity',
+        'test_quality',
+      ]);
+    }
+  });
+
   it('rejects unrecognized verdict values', () => {
     const parsed = postImplementationQualityReviewResultSchema.safeParse({
       verdict: 'UNKNOWN',
