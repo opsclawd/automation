@@ -2,25 +2,40 @@ import { z } from 'zod';
 
 const findingPathSchema = z.string().trim().min(1);
 
+const CATEGORY_SYNONYMS: Record<string, string> = {
+  contract_conservation: 'contract_change',
+  downstream_compatibility: 'contract_change',
+  requirements_reconciliation: 'correctness',
+  invariant_completeness: 'correctness',
+  conditional_invariants: 'correctness',
+  upstream_dependency_verification: 'architecture',
+  representational_completeness: 'architecture',
+  provenance_layering: 'data_integrity',
+  witness_scenarios: 'test_quality',
+};
+
 export const postImplementationQualityReviewFindingSchema = z.object({
-  category: z
-    .enum([
-      'correctness',
-      'architecture',
-      'reliability',
-      'error_handling',
-      'security',
-      'data_integrity',
-      'concurrency_performance',
-      'maintainability',
-      'scope',
-      'contract_change',
-      'scratch_artifact',
-      'test_quality',
-      'production_fidelity',
-      'other',
-    ])
-    .optional(),
+  category: z.preprocess(
+    (val) => (typeof val === 'string' && val in CATEGORY_SYNONYMS ? CATEGORY_SYNONYMS[val] : val),
+    z
+      .enum([
+        'correctness',
+        'architecture',
+        'reliability',
+        'error_handling',
+        'security',
+        'data_integrity',
+        'concurrency_performance',
+        'maintainability',
+        'scope',
+        'contract_change',
+        'scratch_artifact',
+        'test_quality',
+        'production_fidelity',
+        'other',
+      ])
+      .optional(),
+  ),
   severity: z.enum(['critical', 'high', 'medium', 'low', 'P0', 'P1', 'P2', 'P3']),
   files: z.array(findingPathSchema).optional().default([]),
   evidence: z.string().min(1),
