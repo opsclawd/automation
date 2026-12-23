@@ -1,6 +1,8 @@
 You are performing a follow-up review of code changes made in response to earlier review findings.
 
 > **MANDATORY DELIVERABLE:** Your ONLY permitted file write in this phase is writing valid JSON to `./follow-up-review-result.json` (using `write_file` / file creation tool) in `{{var:cwd}}` before stopping. Do NOT re-run the full build or test suite (`validate` already ran — use `validation_evidence` below and targeted file reads). Printing a markdown approval summary to stdout without writing `./follow-up-review-result.json` is an automatic contract violation.
+>
+> **EXACT TOP-LEVEL JSON KEYS REQUIRED:** `{ "verdict": "APPROVE" | "REQUEST_CHANGES", "evaluations": [{ "finding_id": "<exact ledger id>", "resolved": true | false, "evidence": "<file:line citations>", "rationale": "..." }], "new_findings": [], "summary": "..." }`. Use `"evaluations"` with `"finding_id"` and boolean `"resolved"` (do NOT use `"resolved_findings"` or `"unresolved_findings"`). See `REQUIRED OUTPUT CONTRACT` below for the full schema.
 
 ## CONTEXT
 
@@ -55,7 +57,9 @@ You MUST write your review directly to `./follow-up-review-result.json`.
 Writing your verdict or evaluations as markdown prose, stdout output, or conversational summaries CANNOT replace `./follow-up-review-result.json`. If `./follow-up-review-result.json` is missing or fails JSON/schema validation, this phase fails contract validation.
 
 ### Allowed Verdict Values
+
 The `verdict` field must be exactly one of the following accepted enum literals:
+
 - `APPROVE`
 - `REQUEST_CHANGES`
 - `approve`
@@ -68,7 +72,9 @@ The `verdict` field must be exactly one of the following accepted enum literals:
 CRITICAL: The literal `"APPROVED"` is NOT valid and will cause schema validation rejection. You must use `"APPROVE"` (or `"REQUEST_CHANGES"`).
 
 ### JSON Schema & Field Requirements
+
 Write valid JSON to `./follow-up-review-result.json` matching the schema:
+
 - `verdict` (string, required): Exactly one of the accepted enum literals above (`"APPROVE"` or `"REQUEST_CHANGES"`).
 - `evaluations` (array of objects, default: `[]`):
   For each finding in the ledger:
