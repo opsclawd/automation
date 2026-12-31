@@ -14,7 +14,17 @@ import type { ValidationCommand, ValidationCommandResult } from '../../ports/val
 import {
   findUnwiredVitestConfigs,
   formatUnwiredVitestConfigsMessage,
+  findUnwiredModifiedVitestConfigs,
+  formatUnwiredModifiedVitestConfigsMessage,
+  isSpecialVitestConfig,
+  type ModifiedVitestConfigInput,
 } from '../../vitest-config-wiring.js';
+import {
+  findUnwiredCiWorkflowSteps,
+  formatUnwiredCiWorkflowStepsMessage,
+  isCiWorkflowPath,
+  type CiWorkflowDiffInput,
+} from '../../ci-workflow-wiring.js';
 
 export type ValidateWorkspaceDiscoveryResult =
   | { success: true; descriptors: WorkspacePackageDescriptor[] }
@@ -168,9 +178,9 @@ export class ValidateHandler implements PhaseHandler {
       return { outcome: 'failed', failure };
     }
 
-    const unwiredVitestResult = await this.checkUnwiredVitestConfigs(ctx, emit);
-    if (unwiredVitestResult) {
-      return unwiredVitestResult;
+    const unwiredWiringResult = await this.checkUnwiredValidationWiring(ctx, statusOutput, emit);
+    if (unwiredWiringResult) {
+      return unwiredWiringResult;
     }
 
     const { commands: plannedCommands, tiers: plannedTiers } = await this.planCommands(
@@ -379,56 +389,164 @@ export class ValidateHandler implements PhaseHandler {
   }
 
   /**
-   * Fails closed when this run introduces a new dedicated vitest config
-   * (e.g. `vitest.whisperx.config.ts`) whose corresponding `pnpm test:x`
-   * script is not wired into validation.additionalCommands. See
-   * vitest-config-wiring.ts for the incident this reproduces and why there is
-   * deliberately no config-level exclusion: a suite that depends on hardware
-   * or an environment that isn't always present should skip itself cleanly
-   * (Vitest's it.skipIf/describe.skipIf), not be excluded from validation.
+   * Fails closed when this run introduces or widens a dedicated vitest config
+   * (e.g. `vitest.whisperx.config.ts`) or adds a CI workflow step invoking a
+   * repository-local script that is not wired into validation.additionalCommands.
+   * See vitest-config-wiring.ts (#1148) and ci-workflow-wiring.ts (#1133).
    *
-   * Never blocks on its own inability to determine newness or read
-   * package.json — those degrade to skipping the check (return undefined),
-   * matching planCommands' "never under-validate by accident, but never
-   * hard-fail on infrastructure it can't inspect" posture.
+   * Never blocks on its own inability to determine diffs or read
+   * package.json — those degrade to skipping the affected check, matching
+   * planCommands' "never under-validate by accident, but never hard-fail on
+   * infrastructure it can't inspect" posture.
    */
-  private async checkUnwiredVitestConfigs(
+  private async checkUnwiredValidationWiring(
     ctx: PhaseHandlerContext,
+    statusOutput: string,
     emit: EventEmitter,
   ): Promise<PhaseResult | undefined> {
     if (!ctx.startCommitSha) return undefined;
 
+    let headSha: string;
     let createdFiles: string[];
     try {
-      const headSha = await ctx.git.headCommitSha(ctx.cwd);
+      headSha = await ctx.git.headCommitSha(ctx.cwd);
       createdFiles = await ctx.git.createdFiles(ctx.cwd, ctx.startCommitSha, headSha);
     } catch {
       return undefined;
     }
 
-    let packageJsonScripts: Record<string, string> = {};
+    let changedFiles: string[] = [];
     try {
-      const raw = await ctx.git.worktreeFileContent(ctx.cwd, 'package.json');
-      if (raw === undefined) return undefined;
-      const parsed = JSON.parse(raw) as { scripts?: Record<string, string> };
-      packageJsonScripts = parsed.scripts ?? {};
+      changedFiles = await ctx.git.changedFiles(ctx.cwd, ctx.startCommitSha, headSha);
     } catch {
-      return undefined;
+      changedFiles = [];
     }
 
-    const findings = findUnwiredVitestConfigs({
-      createdFiles,
-      packageJsonScripts,
-      resolvedCommands: this.opts.commands,
-    });
+    const uncommitted = uncommittedSourcePaths(statusOutput);
+    const uncommittedSet = new Set(uncommitted);
+    const createdSet = new Set(createdFiles);
+    const allChangedPaths = Array.from(new Set([...changedFiles, ...uncommitted]));
 
-    if (findings.length === 0) return undefined;
+    let packageJsonScripts: Record<string, string> | undefined;
+    try {
+      const raw = await ctx.git.worktreeFileContent(ctx.cwd, 'package.json');
+      if (raw !== undefined) {
+        const parsed = JSON.parse(raw) as { scripts?: Record<string, string> };
+        packageJsonScripts = parsed.scripts ?? {};
+      }
+    } catch {
+      packageJsonScripts = undefined;
+    }
 
-    const message = formatUnwiredVitestConfigsMessage(findings);
-    emit('validate.unwired_vitest_config', 'warn', message, {
-      findings: findings.map((f) => f.file),
-    });
+    const uncommittedCreatedVitestFiles: string[] = [];
+    const modifiedVitestInputs: ModifiedVitestConfigInput[] = [];
+    if (packageJsonScripts !== undefined) {
+      for (const path of allChangedPaths) {
+        if (createdSet.has(path) || !isSpecialVitestConfig(path)) continue;
+        let afterContent: string | undefined;
+        try {
+          afterContent = await ctx.git.worktreeFileContent(ctx.cwd, path);
+        } catch {
+          continue;
+        }
+        if (afterContent === undefined) continue;
+        try {
+          const beforeContent = await ctx.git.fileContent(ctx.cwd, ctx.startCommitSha, path);
+          modifiedVitestInputs.push({ file: path, beforeContent, afterContent });
+        } catch {
+          if (uncommittedSet.has(path)) {
+            uncommittedCreatedVitestFiles.push(path);
+          }
+          // Otherwise baseline file unreadable — skip gracefully.
+        }
+      }
+    }
 
+    const createdVitestFindings =
+      packageJsonScripts !== undefined
+        ? findUnwiredVitestConfigs({
+            createdFiles: [...createdFiles, ...uncommittedCreatedVitestFiles],
+            packageJsonScripts,
+            resolvedCommands: this.opts.commands,
+          })
+        : [];
+
+    const modifiedVitestFindings =
+      packageJsonScripts !== undefined && modifiedVitestInputs.length > 0
+        ? findUnwiredModifiedVitestConfigs({
+            modifiedFiles: modifiedVitestInputs,
+            packageJsonScripts,
+            resolvedCommands: this.opts.commands,
+          })
+        : [];
+
+    const workflowPaths = Array.from(new Set([...createdFiles, ...allChangedPaths])).filter(
+      isCiWorkflowPath,
+    );
+    const workflowDiffs: CiWorkflowDiffInput[] = [];
+    for (const path of workflowPaths) {
+      try {
+        const afterContent = await ctx.git.worktreeFileContent(ctx.cwd, path);
+        if (afterContent === undefined) continue;
+        let beforeContent = '';
+        if (!createdSet.has(path)) {
+          try {
+            beforeContent = await ctx.git.fileContent(ctx.cwd, ctx.startCommitSha, path);
+          } catch {
+            // Untracked/new uncommitted workflow file has empty baseline.
+            beforeContent = '';
+          }
+        }
+        workflowDiffs.push({ file: path, beforeContent, afterContent });
+      } catch {
+        // Worktree file unreadable — skip gracefully.
+      }
+    }
+
+    const ciWorkflowFindings =
+      workflowDiffs.length > 0
+        ? findUnwiredCiWorkflowSteps({
+            workflowDiffs,
+            resolvedCommands: this.opts.commands,
+            ...(packageJsonScripts !== undefined ? { packageJsonScripts } : {}),
+          })
+        : [];
+
+    const messageParts: string[] = [];
+
+    if (createdVitestFindings.length > 0 || modifiedVitestFindings.length > 0) {
+      const vitestParts: string[] = [];
+      if (createdVitestFindings.length > 0) {
+        vitestParts.push(formatUnwiredVitestConfigsMessage(createdVitestFindings));
+      }
+      if (modifiedVitestFindings.length > 0) {
+        vitestParts.push(formatUnwiredModifiedVitestConfigsMessage(modifiedVitestFindings));
+      }
+      const vitestMessage = vitestParts.join('\n\n');
+      messageParts.push(vitestMessage);
+      emit('validate.unwired_vitest_config', 'warn', vitestMessage, {
+        findings: [
+          ...createdVitestFindings.map((f) => f.file),
+          ...modifiedVitestFindings.map((f) => f.file),
+        ],
+      });
+    }
+
+    if (ciWorkflowFindings.length > 0) {
+      const ciMessage = formatUnwiredCiWorkflowStepsMessage(ciWorkflowFindings);
+      messageParts.push(ciMessage);
+      emit('validate.unwired_ci_workflow_step', 'warn', ciMessage, {
+        findings: ciWorkflowFindings.map((f) => ({
+          file: f.file,
+          script: f.script,
+          ...(f.stepName ? { stepName: f.stepName } : {}),
+        })),
+      });
+    }
+
+    if (messageParts.length === 0) return undefined;
+
+    const message = messageParts.join('\n\n');
     const failure: Failure = {
       runUuid: ctx.runUuid,
       phase: 'validate',
@@ -436,7 +554,7 @@ export class ValidateHandler implements PhaseHandler {
       message,
       canRetry: true,
       suggestedAction:
-        'Add the missing "pnpm test:x" command to .ai-orchestrator.json validation.additionalCommands. If it depends on hardware or an environment that is not always available, make the test skip itself cleanly instead of excluding it.',
+        'Add the missing validation command(s) to .ai-orchestrator.json validation.additionalCommands. If a test suite depends on hardware or an environment that is not always available, make the test skip itself cleanly instead of excluding it.',
       artifacts: [],
       detectedAt: ctx.now(),
     };
