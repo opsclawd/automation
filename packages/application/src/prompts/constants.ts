@@ -6,7 +6,7 @@ Your working directory is a dedicated git worktree with the repository's complet
 
 .ai-orchestrator.local.json, if one exists, lives only in the main checkout and is intentionally not copied into your worktree — it is operator-machine-specific and not part of your task. Do not search for it or read it outside this directory. Reason about configuration using only .ai-orchestrator.json in your own working directory; treat it as the effective config for your task.`;
 
-export const SCRATCH_FILE_POLICY = `Transient working files and scratch scripts MUST be written inside \`.ai-tmp/\`. \`.ai-tmp/\` is already gitignored. Nothing may be written to the worktree root unless it is a declared deliverable.`;
+export const SCRATCH_FILE_POLICY = `Transient working files and scratch scripts MUST be written inside \`.ai-tmp/\`. \`.ai-tmp/\` is excluded via worktree-local git excludes and must never be staged or committed. Nothing may be written to the worktree root unless it is a declared deliverable.`;
 
 export const JSON_ESCAPING = `All string values in the JSON output must be valid JSON string literals. If evidence, rationale, summary, or other freeform text (including embedded Markdown such as design_md/plan_md) quotes a code identifier, file path, backslash-containing path, or literal string, escape every \`"\` as \`\\"\` and every backslash as \`\\\\\` inside that value. Do not emit a raw, unescaped \`"\` or \`\\\` inside a JSON string.`;
 

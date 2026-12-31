@@ -9,6 +9,8 @@ import type {
   GitHubReviewComment,
   CreatePullRequestInput,
   UpdatePullRequestInput,
+  ListPullRequestsInput,
+  PullRequestSummary,
   PrMergeReadiness,
   MergeMethod,
   RequestAutoMergeResult,
@@ -264,6 +266,7 @@ export class GhCliAdapter implements GitHubPort {
       state: normalisedState,
       isMerged,
       ciStatus,
+      checkCount: j.statusCheckRollup?.length ?? 0,
       mergeStateStatus: mergeState,
       autoMergeEnabled: Boolean(j.autoMergeRequest),
       ...(failedDetail !== undefined ? { details: failedDetail } : {}),
@@ -271,6 +274,42 @@ export class GhCliAdapter implements GitHubPort {
       ...(j.mergedAt ? { mergedAt: j.mergedAt } : {}),
       ...(j.mergeCommit?.oid ? { mergeCommitSha: j.mergeCommit.oid } : {}),
     };
+  }
+
+  async listPullRequests(input: ListPullRequestsInput): Promise<PullRequestSummary[]> {
+    const args = ['pr', 'list', '--repo', input.repoFullName];
+    if (input.headBranch) {
+      args.push('--head', input.headBranch);
+    }
+    if (input.baseBranch) {
+      args.push('--base', input.baseBranch);
+    }
+    if (input.state) {
+      args.push('--state', input.state);
+    }
+    args.push('--json', 'number,url,state,headRefName,baseRefName,mergeCommit,mergedAt');
+    const out = await this.run(args);
+    const command = `gh ${args.join(' ')}`;
+    const rows = this.safeJsonParse<
+      Array<{
+        number: number;
+        url: string;
+        state: string;
+        headRefName: string;
+        baseRefName?: string;
+        mergeCommit?: { oid?: string } | null;
+        mergedAt?: string | null;
+      }>
+    >(out, command);
+    return rows.map((row) => ({
+      number: row.number,
+      url: row.url,
+      state: row.state.toLowerCase() as 'open' | 'closed' | 'merged',
+      headRefName: row.headRefName,
+      ...(row.baseRefName !== undefined ? { baseRefName: row.baseRefName } : {}),
+      ...(row.mergeCommit?.oid ? { mergeCommitSha: row.mergeCommit.oid } : {}),
+      ...(row.mergedAt ? { mergedAt: row.mergedAt } : {}),
+    }));
   }
 
   async listReviewComments(repoFullName: string, prNumber: number): Promise<GitHubReviewComment[]> {

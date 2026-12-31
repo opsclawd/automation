@@ -2276,9 +2276,10 @@ describe('ReleaseBatchCoordinator', () => {
       expect(result1.batchStatus).toBe('blocked');
       expect(releaseBatchRepository.findById(batchId)!.status).toBe('blocked');
 
-      // Missing approvedCandidateSha
+      // Missing candidateSha for promotion_ci_failed
       batch = releaseBatchRepository.findById(batchId)!;
       batch.promotionPrNumber = 42;
+      batch.candidateSha = undefined;
       batch.approvedCandidateSha = undefined;
       releaseBatchRepository.update(batch);
 
@@ -2288,12 +2289,23 @@ describe('ReleaseBatchCoordinator', () => {
 
       // Mismatched approvedCandidateSha
       batch = releaseBatchRepository.findById(batchId)!;
+      batch.candidateSha = candidateSha;
       batch.approvedCandidateSha = 'different-sha';
       releaseBatchRepository.update(batch);
 
       const result3 = await coordinator.reconcile(batchId);
       expect(result3.actions).toEqual(['unexpected_status']);
       expect(result3.batchStatus).toBe('blocked');
+
+      // promotion_tree_mismatch without approvedCandidateSha
+      batch = releaseBatchRepository.findById(batchId)!;
+      batch.approvedCandidateSha = undefined;
+      batch.blockedReason = 'promotion_tree_mismatch';
+      releaseBatchRepository.update(batch);
+
+      const result3b = await coordinator.reconcile(batchId);
+      expect(result3b.actions).toEqual(['unexpected_status']);
+      expect(result3b.batchStatus).toBe('blocked');
 
       // Tree mismatch without candidateTreeSha
       batch = releaseBatchRepository.findById(batchId)!;
@@ -2762,6 +2774,417 @@ describe('ReleaseBatchCoordinator', () => {
       expect(result.actions).toContain('build_completed');
       expect(result.actions).toContain('candidate_captured');
       expect(result.batchStatus).toBe('awaiting_manual_test');
+    });
+  });
+
+  describe('issue #1332 — pre-promotion artifact guard, idempotent item PR merge, and remote promotion CI verification', () => {
+    let fakeGit: FakeGitPort;
+    let fakeGitHub: FakeGitHubPort;
+    let fakeNotification: FakeReleaseBatchNotification;
+
+    beforeEach(() => {
+      fakeGit = new FakeGitPort();
+      fakeGitHub = new FakeGitHubPort();
+      fakeNotification = new FakeReleaseBatchNotification();
+      coordinator = new ReleaseBatchCoordinator({
+        releaseBatchRepository,
+        runRepository,
+        jobQueue,
+        repositoryPort,
+        eventBus,
+        git: fakeGit,
+        github: fakeGitHub,
+        releaseBatchNotification: fakeNotification,
+        now: () => t2,
+      });
+    });
+
+    it('blocks before promotion if .ai-tmp/ or orchestrator validate/* artifacts are committed and recovers once removed', async () => {
+      fakeGit.remoteRefs.set('origin/release/2026-09-11-batch-five', 'sha-release-polluted');
+      fakeGit.remoteRefs.set('origin/main', 'sha-main-base');
+      fakeGit.ancestorResults.set('sha-main-base|sha-release-polluted', true);
+      fakeGit.treeShaResults.set('sha-release-polluted', 'tree-polluted');
+      fakeGit.changedFilesResults.set('sha-root-000|sha-release-polluted', [
+        'src/app.ts',
+        '.ai-tmp/vis-check-1/a.png',
+        'validate/failure.json',
+      ]);
+      fakeGit.listFilesAtCommit = async (_cwd, sha) =>
+        sha === 'sha-release-polluted'
+          ? ['src/app.ts', '.ai-tmp/vis-check-1/a.png', 'validate/failure.json']
+          : ['src/app.ts'];
+
+      coordinator = new ReleaseBatchCoordinator({
+        releaseBatchRepository,
+        runRepository,
+        jobQueue,
+        repositoryPort,
+        eventBus,
+        git: fakeGit,
+        github: fakeGitHub,
+        now: () => t2,
+      });
+
+      const { batchId } = setupFiveItemBatch();
+      let batch = releaseBatchRepository.findById(batchId)!;
+      batch = {
+        ...batch,
+        status: 'building',
+        items: batch.items.map((i) => ({
+          ...i,
+          status: 'merged',
+          mergedCommitSha: `sha-commit-${i.position}`,
+        })),
+      };
+      releaseBatchRepository.update(batch);
+
+      const blockedRes = await coordinator.reconcile(batchId);
+      expect(blockedRes.batchStatus).toBe('blocked');
+      expect(blockedRes.actions).toContain('blocked');
+      expect(blockedRes.batch.blockedReason).toContain('orchestrator_artifacts_committed');
+      expect(fakeGitHub.createdPrs).toHaveLength(0);
+
+      // Still blocked on resume while artifacts remain
+      const stillBlocked = await coordinator.reconcile(batchId);
+      expect(stillBlocked.batchStatus).toBe('blocked');
+      expect(stillBlocked.actions).toEqual(['idle']);
+
+      // Artifacts removed from release branch -> unblocks and promotes
+      fakeGit.remoteRefs.set('origin/release/2026-09-11-batch-five', 'sha-release-clean');
+      fakeGit.ancestorResults.set('sha-main-base|sha-release-clean', true);
+      fakeGit.treeShaResults.set('sha-release-clean', 'tree-clean');
+      fakeGit.changedFilesResults.set('sha-root-000|sha-release-clean', ['src/app.ts']);
+
+      const recovered = await coordinator.reconcile(batchId);
+      expect(recovered.actions).toContain('unblocked');
+      expect(recovered.actions).toContain('candidate_captured');
+      expect(recovered.batchStatus).toBe('awaiting_manual_test');
+      expect(fakeGitHub.createdPrs).toHaveLength(1);
+    });
+
+    it('is strictly idempotent when an item PR for ai/issue-<n> is already merged into releaseBranch', async () => {
+      const { batchId } = setupFiveItemBatch(false);
+      const batch = releaseBatchRepository.findById(batchId)!;
+      fakeGit.remoteRefs.set(`origin/${batch.releaseBranch}`, 'sha-merged-11');
+
+      // Pre-seed GitHub with an already-merged PR #11 for ai/issue-101 -> release/v1
+      fakeGitHub.prs.set('test-org/test-repo/11', {
+        number: 11,
+        url: 'https://example/pr/11',
+        state: 'merged',
+        headRefName: 'ai/issue-101',
+        baseRefName: batch.releaseBranch,
+      });
+      fakeGitHub.mergeReadiness.set('test-org/test-repo/11', {
+        prNumber: 11,
+        state: 'merged',
+        isMerged: true,
+        ciStatus: 'passed',
+        mergeCommitSha: 'sha-merged-11',
+      });
+
+      const result = await coordinator.reconcile(batchId);
+
+      // Item 1 should be merged without creating a Run or Job for item 1, and item 2 should be admitted
+      expect(result.batch.items[0]!.status).toBe('merged');
+      expect(result.batch.items[0]!.prNumber).toBe(11);
+      expect(result.batch.items[1]!.status).toBe('active');
+      expect(result.actions).toContain('successor_admitted');
+      expect(fakeGitHub.createdPrs).toHaveLength(0);
+    });
+
+    it('attaches an already-open item PR on a pending item and reconciles merge readiness without returning idle', async () => {
+      const { batchId } = setupFiveItemBatch(false);
+      const batch = releaseBatchRepository.findById(batchId)!;
+
+      fakeGitHub.prs.set('test-org/test-repo/12', {
+        number: 12,
+        url: 'https://example/pr/12',
+        state: 'open',
+        headRefName: 'ai/issue-101',
+        baseRefName: batch.releaseBranch,
+      });
+      fakeGitHub.mergeReadiness.set('test-org/test-repo/12', {
+        prNumber: 12,
+        state: 'open',
+        isMerged: false,
+        ciStatus: 'pending',
+      });
+
+      const result = await coordinator.reconcile(batchId);
+      expect(result.batch.items[0]!.status).toBe('waiting_merge');
+      expect(result.batch.items[0]!.prNumber).toBe(12);
+      expect(result.actions).toContain('pr_attached');
+      expect(result.actions).not.toEqual(['idle']);
+      expect(result.batch.items[0]!.runUuid).toBeUndefined();
+      expect(runRepository.runs.size).toBe(0);
+      expect(jobQueue.listActive()).toHaveLength(0);
+
+      // Second reconciliation tick while PR #12 remains open must stay waiting_merge
+      // without creating a duplicate Run or Job
+      const result2 = await coordinator.reconcile(batchId);
+      expect(result2.batch.items[0]!.status).toBe('waiting_merge');
+      expect(result2.batch.items[0]!.prNumber).toBe(12);
+      expect(result2.batch.items[0]!.runUuid).toBeUndefined();
+      expect(runRepository.runs.size).toBe(0);
+      expect(jobQueue.listActive()).toHaveLength(0);
+
+      // Even if listPullRequests transiently fails on a subsequent tick, Case 2 still
+      // reconciles the existing prNumber instead of admitting a duplicate Run
+      const origListPullRequests = fakeGitHub.listPullRequests;
+      fakeGitHub.listPullRequests = async () => {
+        throw new Error('transient gh error');
+      };
+      try {
+        const result3 = await coordinator.reconcile(batchId);
+        expect(result3.batch.items[0]!.status).toBe('waiting_merge');
+        expect(result3.batch.items[0]!.prNumber).toBe(12);
+        expect(runRepository.runs.size).toBe(0);
+        expect(jobQueue.listActive()).toHaveLength(0);
+      } finally {
+        fakeGitHub.listPullRequests = origListPullRequests;
+      }
+    });
+
+    it('returns gracefully without mutating state when getPrMergeReadiness throws during awaiting_manual_test or pre-approval CI recovery', async () => {
+      fakeGit.listFilesAtCommit = async () => ['.github/workflows/ci.yml'];
+      const { batchId } = setupFiveItemBatch();
+      let batch = releaseBatchRepository.findById(batchId)!;
+      batch = {
+        ...batch,
+        status: 'awaiting_manual_test',
+        candidateSha: 'sha-release-ci-err',
+        promotionPrNumber: 1,
+        items: batch.items.map((i) => ({
+          ...i,
+          status: 'merged',
+          mergedCommitSha: `sha-commit-${i.position}`,
+        })),
+      };
+      releaseBatchRepository.update(batch);
+
+      const origGetPrMergeReadiness = fakeGitHub.getPrMergeReadiness.bind(fakeGitHub);
+      fakeGitHub.getPrMergeReadiness = async () => {
+        throw new Error('transient GitHub API failure');
+      };
+      try {
+        const res1 = await coordinator.reconcile(batchId);
+        expect(res1.batchStatus).toBe('awaiting_manual_test');
+
+        // Also verify pre-approval promotion_ci_failed recovery handles transient error gracefully
+        batch = releaseBatchRepository.findById(batchId)!;
+        releaseBatchRepository.update({
+          ...batch,
+          status: 'blocked',
+          blockedReason: 'promotion_ci_failed: PR #1 CI checks failed',
+        });
+        const res2 = await coordinator.reconcile(batchId);
+        expect(res2.batchStatus).toBe('blocked');
+        expect(res2.actions).toEqual(['idle']);
+      } finally {
+        fakeGitHub.getPrMergeReadiness = origGetPrMergeReadiness;
+      }
+    });
+
+    it('treats checkCount: 0 with workflows present as pending and notifies awaiting_manual_test once checks pass', async () => {
+      fakeGit.remoteRefs.set('origin/release/2026-09-11-batch-five', 'sha-release-ci');
+      fakeGit.remoteRefs.set('origin/main', 'sha-main-ci');
+      fakeGit.ancestorResults.set('sha-main-ci|sha-release-ci', true);
+      fakeGit.treeShaResults.set('sha-release-ci', 'tree-ci');
+      fakeGit.listFilesAtCommit = async () => ['src/app.ts', '.github/workflows/ci.yml'];
+
+      const { batchId } = setupFiveItemBatch();
+      let batch = releaseBatchRepository.findById(batchId)!;
+      batch = {
+        ...batch,
+        status: 'building',
+        items: batch.items.map((i) => ({
+          ...i,
+          status: 'merged',
+          mergedCommitSha: `sha-commit-${i.position}`,
+        })),
+      };
+      releaseBatchRepository.update(batch);
+
+      // Simulate GitHub returning statusCheckRollup: [] (ciStatus: 'passed', checkCount: 0)
+      fakeGitHub.mergeReadiness.set('test-org/test-repo/1', {
+        prNumber: 1,
+        state: 'open',
+        isMerged: false,
+        ciStatus: 'passed',
+        checkCount: 0,
+      });
+
+      const res1 = await coordinator.reconcile(batchId);
+      expect(res1.batchStatus).toBe('awaiting_manual_test');
+      expect(res1.actions).toContain('promotion_ci_pending');
+      expect(fakeNotification.hasNotification('awaiting_manual_test')).toBe(false);
+      const pendingPr = await fakeGitHub.getPr('test-org/test-repo', 1);
+      expect(pendingPr.body).toContain('CI Pending — Awaiting Checks');
+
+      // Now checks register and pass
+      fakeGitHub.mergeReadiness.set('test-org/test-repo/1', {
+        prNumber: 1,
+        state: 'open',
+        isMerged: false,
+        ciStatus: 'passed',
+        checkCount: 1,
+      });
+
+      const res2 = await coordinator.reconcile(batchId);
+      expect(res2.batchStatus).toBe('awaiting_manual_test');
+      expect(res2.actions).toContain('promotion_ci_passed');
+      expect(fakeNotification.hasNotification('awaiting_manual_test')).toBe(true);
+      const passedPr = await fakeGitHub.getPr('test-org/test-repo', 1);
+      expect(passedPr.body).toContain('Awaiting Operator Review');
+    });
+
+    it('blocks promotion PR on failed remote CI, updates PR body, and recovers when CI turns green', async () => {
+      fakeGit.remoteRefs.set('origin/release/2026-09-11-batch-five', 'sha-release-fail');
+      fakeGit.remoteRefs.set('origin/main', 'sha-main-fail');
+      fakeGit.ancestorResults.set('sha-main-fail|sha-release-fail', true);
+      fakeGit.treeShaResults.set('sha-release-fail', 'tree-fail');
+      fakeGit.listFilesAtCommit = async () => ['.github/workflows/ci.yml'];
+
+      const { batchId } = setupFiveItemBatch();
+      let batch = releaseBatchRepository.findById(batchId)!;
+      batch = {
+        ...batch,
+        status: 'building',
+        items: batch.items.map((i) => ({
+          ...i,
+          status: 'merged',
+          mergedCommitSha: `sha-commit-${i.position}`,
+        })),
+      };
+      releaseBatchRepository.update(batch);
+
+      fakeGitHub.mergeReadiness.set('test-org/test-repo/1', {
+        prNumber: 1,
+        state: 'open',
+        isMerged: false,
+        ciStatus: 'failed',
+        checkCount: 1,
+        details: 'Failed checks: CI/verify',
+      });
+
+      const failedRes = await coordinator.reconcile(batchId);
+      expect(failedRes.batchStatus).toBe('blocked');
+      expect(failedRes.actions).toContain('promotion_ci_failed');
+      expect(failedRes.batch.blockedReason).toContain('promotion_ci_failed');
+      expect(fakeNotification.hasNotification('promotion_blocked')).toBe(true);
+      expect(fakeNotification.hasNotification('awaiting_manual_test')).toBe(false);
+
+      const failedPr = await fakeGitHub.getPr('test-org/test-repo', 1);
+      expect(failedPr.body).toContain('CI Failed — Action Required');
+      expect(failedPr.body).toContain('Failed checks: CI/verify');
+
+      // CI re-run passes -> pre-approval recovery unblocks back to awaiting_manual_test
+      fakeGitHub.mergeReadiness.set('test-org/test-repo/1', {
+        prNumber: 1,
+        state: 'open',
+        isMerged: false,
+        ciStatus: 'passed',
+        checkCount: 1,
+      });
+
+      const recoveredRes = await coordinator.reconcile(batchId);
+      expect(recoveredRes.batchStatus).toBe('awaiting_manual_test');
+      expect(recoveredRes.actions).toContain('unblocked');
+      expect(recoveredRes.actions).toContain('promotion_ci_passed');
+      expect(fakeNotification.hasNotification('awaiting_manual_test')).toBe(true);
+    });
+
+    it('supports bounded polling during candidate capture and handles listFilesAtCommit errors gracefully', async () => {
+      fakeGit.remoteRefs.set('origin/release/2026-09-11-batch-five', 'sha-release-poll');
+      fakeGit.remoteRefs.set('origin/main', 'sha-main-poll');
+      fakeGit.ancestorResults.set('sha-main-poll|sha-release-poll', true);
+      fakeGit.treeShaResults.set('sha-release-poll', 'tree-poll');
+      fakeGit.listFilesAtCommit = async () => ['.github/workflows/ci.yml'];
+
+      let pollCount = 0;
+      const originalGetPrMergeReadiness = fakeGitHub.getPrMergeReadiness.bind(fakeGitHub);
+      fakeGitHub.getPrMergeReadiness = async (repoFullName, prNumber) => {
+        pollCount++;
+        if (pollCount === 1) {
+          return {
+            prNumber,
+            state: 'open',
+            isMerged: false,
+            ciStatus: 'pending',
+            checkCount: 1,
+          };
+        }
+        return {
+          prNumber,
+          state: 'open',
+          isMerged: false,
+          ciStatus: 'passed',
+          checkCount: 1,
+        };
+      };
+
+      const pollingCoordinator = new ReleaseBatchCoordinator({
+        releaseBatchRepository,
+        runRepository,
+        jobQueue,
+        repositoryPort,
+        eventBus,
+        git: fakeGit,
+        github: fakeGitHub,
+        releaseBatchNotification: fakeNotification,
+        promotionCiTimeoutMs: 5000,
+        promotionCiPollIntervalMs: 1,
+        sleep: async () => {},
+        now: () => t2,
+      });
+
+      const { batchId } = setupFiveItemBatch();
+      let batch = releaseBatchRepository.findById(batchId)!;
+      batch = {
+        ...batch,
+        status: 'building',
+        items: batch.items.map((i) => ({
+          ...i,
+          status: 'merged',
+          mergedCommitSha: `sha-commit-${i.position}`,
+        })),
+      };
+      releaseBatchRepository.update(batch);
+
+      const res = await pollingCoordinator.reconcile(batchId);
+      expect(pollCount).toBe(2);
+      expect(res.actions).toContain('promotion_ci_passed');
+      expect(res.batchStatus).toBe('awaiting_manual_test');
+
+      fakeGitHub.getPrMergeReadiness = originalGetPrMergeReadiness;
+    });
+
+    it('falls back gracefully when listFilesAtCommit throws on a synthetic SHA', async () => {
+      fakeGit.remoteRefs.set('origin/release/2026-09-11-batch-five', 'sha-release-synth');
+      fakeGit.remoteRefs.set('origin/main', 'sha-main-synth');
+      fakeGit.ancestorResults.set('sha-main-synth|sha-release-synth', true);
+      fakeGit.treeShaResults.set('sha-release-synth', 'tree-synth');
+      fakeGit.listFilesAtCommit = async () => {
+        throw new Error('synthetic SHA not found');
+      };
+
+      const { batchId } = setupFiveItemBatch();
+      let batch = releaseBatchRepository.findById(batchId)!;
+      batch = {
+        ...batch,
+        status: 'building',
+        items: batch.items.map((i) => ({
+          ...i,
+          status: 'merged',
+          mergedCommitSha: `sha-commit-${i.position}`,
+        })),
+      };
+      releaseBatchRepository.update(batch);
+
+      const res = await coordinator.reconcile(batchId);
+      expect(res.batchStatus).toBe('awaiting_manual_test');
+      expect(res.actions).toContain('candidate_captured');
     });
   });
 });

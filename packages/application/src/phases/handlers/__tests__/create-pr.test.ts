@@ -1215,3 +1215,49 @@ describe('CreatePrHandler — GitHub auto-merge request', () => {
     expect(warned[0]!.message).toContain('gh transient failure');
   });
 });
+
+describe('CreatePrHandler — pre-PR orchestrator artifact guard', () => {
+  it('blocks PR creation when .ai-tmp/ or orchestrator validate/* artifacts are committed in HEAD', async () => {
+    const { ctx, git, github, events } = await build();
+    git.changedFiles = async () => [
+      'src/app.ts',
+      '.ai-tmp/vis-check-1/a.png',
+      'validate/failure.json',
+      'validate/1-lint.stdout.log',
+    ];
+    git.listFilesAtCommit = async () => [
+      'src/app.ts',
+      '.ai-tmp/vis-check-1/a.png',
+      'validate/failure.json',
+      'validate/1-lint.stdout.log',
+    ];
+
+    const res = await HANDLER.run(ctx);
+
+    expect(res.outcome).toBe('failed');
+    if (res.outcome === 'failed') {
+      expect(res.failure.kind).toBe('git_failed');
+      expect(res.failure.message).toContain('.ai-tmp/vis-check-1/a.png');
+      expect(res.failure.message).toContain('validate/failure.json');
+    }
+    expect(events.some((e) => e.type === 'create_pr.blocked')).toBe(true);
+    expect(git.pushes).toHaveLength(0);
+    expect(github.createdPrInputs).toHaveLength(0);
+  });
+
+  it('allows PR creation when legitimate validate/index.ts is committed or when previously tracked artifacts are deleted', async () => {
+    const { ctx, git, github } = await build();
+    git.changedFiles = async () => [
+      'validate/index.ts',
+      '.ai-tmp/old-scratch.txt',
+      'validate/failure.json',
+    ];
+    // Neither .ai-tmp/old-scratch.txt nor validate/failure.json is in HEAD (they were deleted)
+    git.listFilesAtCommit = async () => ['validate/index.ts'];
+
+    const res = await HANDLER.run(ctx);
+
+    expect(res.outcome).toBe('passed');
+    expect(github.createdPrInputs).toHaveLength(1);
+  });
+});

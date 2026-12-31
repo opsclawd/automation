@@ -8,6 +8,8 @@ import type {
   GitHubReviewComment,
   CreatePullRequestInput,
   UpdatePullRequestInput,
+  ListPullRequestsInput,
+  PullRequestSummary,
   MergeMethod,
   RequestAutoMergeResult,
 } from '../ports/github-port.js';
@@ -90,6 +92,28 @@ export class FakeGitHubPort implements GitHubPort {
       };
     }
     throw new Error(`no pr ${repoFullName}#${prNumber}`);
+  }
+
+  async listPullRequests(input: ListPullRequestsInput): Promise<PullRequestSummary[]> {
+    const prefix = `${input.repoFullName}/`;
+    const results: PullRequestSummary[] = [];
+    for (const [key, pr] of this.prs.entries()) {
+      if (!key.startsWith(prefix)) continue;
+      if (input.headBranch && pr.headRefName !== input.headBranch) continue;
+      if (input.baseBranch && pr.baseRefName !== input.baseBranch) continue;
+      if (input.state && input.state !== 'all' && pr.state !== input.state) continue;
+      const readiness = this.mergeReadiness.get(key);
+      results.push({
+        number: pr.number,
+        url: pr.url,
+        state: pr.state,
+        headRefName: pr.headRefName,
+        ...(pr.baseRefName !== undefined ? { baseRefName: pr.baseRefName } : {}),
+        ...(readiness?.mergeCommitSha ? { mergeCommitSha: readiness.mergeCommitSha } : {}),
+        ...(readiness?.mergedAt ? { mergedAt: readiness.mergedAt } : {}),
+      });
+    }
+    return results;
   }
 
   async createPullRequest(input: CreatePullRequestInput): Promise<PullRequest> {

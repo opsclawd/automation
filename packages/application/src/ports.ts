@@ -138,6 +138,8 @@ export type {
   GitHubIssueComment,
   PullRequest,
   PullRequestDetail,
+  ListPullRequestsInput,
+  PullRequestSummary,
   GitHubReviewComment,
   CreatePullRequestInput,
   UpdatePullRequestInput,

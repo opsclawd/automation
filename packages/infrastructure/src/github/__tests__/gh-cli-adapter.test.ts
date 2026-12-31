@@ -46,7 +46,7 @@ describe('GhCliAdapter reads', () => {
     expect(pr.body).toBe('B');
   });
 
-  it('parses PR merge readiness including baseRefName, mergedAt, and mergeCommitSha', async () => {
+  it('parses PR merge readiness including baseRefName, mergedAt, mergeCommitSha, and checkCount', async () => {
     const readiness = await ok.getPrMergeReadiness('o/r', 5);
     expect(readiness.prNumber).toBe(5);
     expect(readiness.baseRefName).toBe('main');
@@ -54,6 +54,27 @@ describe('GhCliAdapter reads', () => {
     expect(readiness.autoMergeEnabled).toBe(true);
     expect(readiness.mergedAt).toBe('2026-09-11T12:00:00Z');
     expect(readiness.mergeCommitSha).toBe('sha-merge-123');
+    expect(readiness.checkCount).toBe(0);
+  });
+
+  it('lists pull requests filtered by head, base, and state', async () => {
+    const prs = await ok.listPullRequests({
+      repoFullName: 'o/r',
+      headBranch: 'ai/issue-1',
+      baseBranch: 'release/batch-1',
+      state: 'all',
+    });
+    expect(prs).toEqual([
+      {
+        number: 11,
+        url: 'https://x/pr/11',
+        state: 'merged',
+        headRefName: 'ai/issue-1',
+        baseRefName: 'release/batch-1',
+        mergeCommitSha: 'sha-merged-11',
+        mergedAt: '2026-12-31T02:27:07Z',
+      },
+    ]);
   });
 
   it('checks isAutoMergeAllowed returning true when allowed and false on failure', async () => {

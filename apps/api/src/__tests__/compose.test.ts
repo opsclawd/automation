@@ -37,6 +37,7 @@ import {
   WaitMergeHandler,
   type GitPort,
 } from '@ai-sdlc/application';
+import type { GitHubPort } from '@ai-sdlc/application/ports';
 import type { PrReviewPollerDeps } from '@ai-sdlc/application';
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -2048,11 +2049,16 @@ describe('composeRoot', () => {
       }),
     } as unknown as GitPort;
 
+    const fakeGithub: GitHubPort = {
+      listPullRequests: vi.fn().mockResolvedValue([]),
+    } as unknown as GitHubPort;
+
     const container = composeRoot({
       repoRoot: root,
       metadataResolver: FAKE_METADATA_RESOLVER,
       runStartupSweeps: false,
       gitPort: fakeGit,
+      githubPort: fakeGithub,
     });
 
     const runUuid = '550e8400-e29b-41d4-a716-446655440000';
@@ -2101,6 +2107,7 @@ describe('composeRoot', () => {
       metadataResolver: FAKE_METADATA_RESOLVER,
       runStartupSweeps: false,
       gitPort: fakeGitUnchanged,
+      githubPort: fakeGithub,
     });
     containerUnchanged.runRepository.insertIfNoActive(run);
     containerUnchanged.releaseBatchRepository.insert({

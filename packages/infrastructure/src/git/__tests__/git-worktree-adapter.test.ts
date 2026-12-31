@@ -1354,3 +1354,76 @@ describe('listFilesAtCommit()', () => {
     );
   });
 });
+
+describe('worktree exclude seeding & orchestrator artifact cleanup (.ai-tmp/** and validate/*)', () => {
+  const excludePatterns = [
+    '.ai-tmp/**',
+    'validate/failure.json',
+    'validate/validation-result.json',
+    'validate/critical-files.json',
+    'validate/*.stdout.log',
+    'validate/*.stderr.log',
+  ];
+
+  it('seeds .git/info/exclude on createWorktree so git add -A skips .ai-tmp/** and orchestrator validate/* while staging validate/index.ts', async () => {
+    const repoLocalBasePath = await makeTempRepo();
+    const worktreePath = makeWorktreePath();
+    const adapterWithExcludes = new GitWorktreeAdapter(excludePatterns);
+
+    await adapterWithExcludes.createWorktree({
+      repoLocalBasePath,
+      worktreePath,
+      branch: 'ai/exclude-seed-test',
+      baseBranch: 'main',
+    });
+
+    await mkdir(join(worktreePath, '.ai-tmp', 'vis-check-1'), { recursive: true });
+    await mkdir(join(worktreePath, 'validate'), { recursive: true });
+    await mkdir(join(worktreePath, 'src', 'validate'), { recursive: true });
+
+    await writeFile(join(worktreePath, '.ai-tmp', 'vis-check-1', 'a.png'), 'pngdata');
+    await writeFile(join(worktreePath, 'validate', 'failure.json'), '{"failed":true}');
+    await writeFile(join(worktreePath, 'validate', '1-lint.stdout.log'), 'lint log');
+    await writeFile(join(worktreePath, 'validate', '3-test.stderr.log'), 'test err');
+    await writeFile(join(worktreePath, 'validate', 'index.ts'), 'export const ok = true;\n');
+    await writeFile(join(worktreePath, 'src', 'validate', 'failure.json'), '{"keep":true}\n');
+
+    await git(worktreePath, ['add', '-A']);
+    const staged = (await git(worktreePath, ['diff', '--cached', '--name-only']))
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .sort();
+
+    expect(staged).toEqual(['src/validate/failure.json', 'validate/index.ts']);
+  });
+
+  it('cleanOrchestratorArtifacts removes nested .ai-tmp/** and validate/*.stdout.log while preserving validate/index.ts', async () => {
+    const repoLocalBasePath = await makeTempRepo();
+    const worktreePath = makeWorktreePath();
+    const adapterWithExcludes = new GitWorktreeAdapter(excludePatterns);
+
+    await adapterWithExcludes.createWorktree({
+      repoLocalBasePath,
+      worktreePath,
+      branch: 'ai/clean-artifacts-test',
+      baseBranch: 'main',
+    });
+
+    await mkdir(join(worktreePath, '.ai-tmp', 'vis-check-1'), { recursive: true });
+    await mkdir(join(worktreePath, 'validate'), { recursive: true });
+
+    await writeFile(join(worktreePath, '.ai-tmp', 'vis-check-1', 'a.png'), 'pngdata');
+    await writeFile(join(worktreePath, 'validate', '1-lint.stdout.log'), 'lint log');
+    await writeFile(join(worktreePath, 'validate', 'index.ts'), 'export const ok = true;\n');
+
+    await adapterWithExcludes.cleanOrchestratorArtifacts(worktreePath);
+
+    const remaining = await adapterWithExcludes.listWorktreeFiles(worktreePath, {
+      includeIgnored: true,
+    });
+    expect(remaining).toContain('validate/index.ts');
+    expect(remaining).not.toContain('.ai-tmp/vis-check-1/a.png');
+    expect(remaining).not.toContain('validate/1-lint.stdout.log');
+  });
+});
