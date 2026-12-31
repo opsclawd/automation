@@ -432,4 +432,47 @@ describe('classifyReleaseBatchBlocker', () => {
     expect(blocker.action).toContain("Release batch status is 'blocked' but all items are merged");
     expect(blocker.action).toContain(`releases resume --id ${batch.id}`);
   });
+
+  it('classifies orchestrator_artifacts_committed as owner: release even when all items are merged', () => {
+    const batch = makeBatch({
+      status: 'blocked',
+      blockedReason: 'orchestrator_artifacts_committed: .ai-tmp/vis-check-1/a.png',
+      items: [
+        {
+          position: 1,
+          issueNumber: 101,
+          status: 'merged',
+          runUuid: 'uuid-run-101',
+          mergedCommitSha: 'sha-101',
+        },
+      ],
+    });
+
+    const blocker = classifyReleaseBatchBlocker(batch, null);
+    expect(blocker.owner).toBe('release');
+    expect(blocker.reason).toBe('orchestrator_artifacts_committed: .ai-tmp/vis-check-1/a.png');
+    expect(blocker.action).toContain('Orchestrator artifacts');
+  });
+
+  it('classifies promotion_ci_failed as owner: github even when all items are merged and batch is blocked', () => {
+    const batch = makeBatch({
+      status: 'blocked',
+      blockedReason: 'promotion_ci_failed: PR #22 CI checks failed',
+      promotionPrNumber: 22,
+      items: [
+        {
+          position: 1,
+          issueNumber: 101,
+          status: 'merged',
+          runUuid: 'uuid-run-101',
+          mergedCommitSha: 'sha-101',
+        },
+      ],
+    });
+
+    const blocker = classifyReleaseBatchBlocker(batch, null);
+    expect(blocker.owner).toBe('github');
+    expect(blocker.reason).toBe('promotion_ci_failed: PR #22 CI checks failed');
+    expect(blocker.action).toContain('promotion PR #22');
+  });
 });

@@ -11,6 +11,8 @@ case "$1 ${2:-}" in
     echo '{"viewerPermission":"ADMIN"}' ;;
   "pr view")
     echo '{"number":5,"url":"https://x/pr/5","state":"OPEN","headRefName":"feat-x","baseRefName":"main","title":"T","body":"B","statusCheckRollup":[],"mergeStateStatus":"CLEAN","autoMergeRequest":{"enabledAt":"2026-09-11T00:00:00Z"},"mergedAt":"2026-09-11T12:00:00Z","mergeCommit":{"oid":"sha-merge-123"}}' ;;
+  "pr list")
+    echo '[{"number":11,"url":"https://x/pr/11","state":"MERGED","headRefName":"ai/issue-1","baseRefName":"release/batch-1","mergeCommit":{"oid":"sha-merged-11"},"mergedAt":"2026-12-31T02:27:07Z"}]' ;;
   "api graphql")
     # resolveReviewThread query or mutation — return minimal success
     echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"T_1","isResolved":false,"comments":{"nodes":[{"databaseId":9001}]}}]}}}}}' ;;

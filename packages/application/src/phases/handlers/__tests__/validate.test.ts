@@ -1000,6 +1000,213 @@ describe('ValidateHandler', () => {
 
       expect(result.outcome).toBe('passed');
     });
+
+    it('fails (deferred) when a modified vitest config adds new include globs and its script is unwired, without executing validation', async () => {
+      const { ctx, git, artifacts, events } = makeWiringCtx({
+        'test:assembly': 'vitest run --config vitest.assembly.config.ts',
+      });
+      git.createdFilesResults.set('start-sha|head-sha', []);
+      git.changedFilesResults.set('start-sha|head-sha', ['vitest.assembly.config.ts']);
+      git.fileContentResults.set(
+        `start-sha:vitest.assembly.config.ts`,
+        `export default { test: { include: ['src/**/*.assembly.test.ts'] } };`,
+      );
+      git.worktreeFileContents.set(
+        `${ctx.cwd}:vitest.assembly.config.ts`,
+        `export default { test: { include: ['src/**/*.assembly.test.ts', 'src/**/*.webp.test.ts'] } };`,
+      );
+
+      const { runValidation, validation } = deps('passed');
+      const result = await new ValidateHandler({
+        runValidation,
+        commands: ['pnpm build'],
+        timeoutSeconds: 300,
+        logDir: '/tmp/wt/.ai-runs/r1/validate',
+        fixValidateEnabled: true,
+      }).run(ctx);
+
+      expect(result.outcome).toBe('deferred');
+      expect(validation.lastInput).toBeUndefined();
+      expect(events.some((e) => e.type === 'validate.unwired_vitest_config')).toBe(true);
+      const failureJson = await artifacts.read(ctx.runUuid, 'validate/failure.json');
+      expect(failureJson).toContain('vitest.assembly.config.ts');
+      expect(failureJson).toContain('src/**/*.webp.test.ts');
+      expect(failureJson).toContain('test:assembly');
+    });
+
+    it('passes when a modified vitest config has no newly added include globs', async () => {
+      const { ctx, git } = makeWiringCtx({
+        'test:assembly': 'vitest run --config vitest.assembly.config.ts',
+      });
+      git.createdFilesResults.set('start-sha|head-sha', []);
+      git.changedFilesResults.set('start-sha|head-sha', ['vitest.assembly.config.ts']);
+      git.fileContentResults.set(
+        `start-sha:vitest.assembly.config.ts`,
+        `export default { test: { testTimeout: 5000, include: ['src/**/*.assembly.test.ts'] } };`,
+      );
+      git.worktreeFileContents.set(
+        `${ctx.cwd}:vitest.assembly.config.ts`,
+        `export default { test: { testTimeout: 10000, include: ['src/**/*.assembly.test.ts'] } };`,
+      );
+
+      const { runValidation, validation } = deps('passed');
+      const result = await new ValidateHandler({
+        runValidation,
+        commands: ['pnpm build'],
+        timeoutSeconds: 300,
+        logDir: '/tmp/wt/.ai-runs/r1/validate',
+        fixValidateEnabled: true,
+      }).run(ctx);
+
+      expect(result.outcome).toBe('passed');
+      expect(validation.lastInput).toBeDefined();
+    });
+
+    it('flags an uncommitted newly created vitest config under strict policy without executing validation', async () => {
+      const { ctx, git, events } = makeWiringCtx({
+        'test:uncommitted': 'vitest run --config vitest.uncommitted.config.ts',
+      });
+      git.createdFilesResults.set('start-sha|head-sha', []);
+      git.changedFilesResults.set('start-sha|head-sha', []);
+      git.statusByCwd.set(ctx.cwd, '?? vitest.uncommitted.config.ts');
+      git.fileContentThrows.set(
+        'start-sha:vitest.uncommitted.config.ts',
+        new Error('fatal: path does not exist'),
+      );
+      git.worktreeFileContents.set(
+        `${ctx.cwd}:vitest.uncommitted.config.ts`,
+        `export default { test: { setupFiles: ['src/setup.ts'] } };`,
+      );
+
+      const { runValidation, validation } = deps('passed');
+      const result = await new ValidateHandler({
+        runValidation,
+        commands: ['pnpm build'],
+        timeoutSeconds: 300,
+        logDir: '/tmp/wt/.ai-runs/r1/validate',
+        fixValidateEnabled: false,
+      }).run({ ...ctx, executionPolicy: 'strict' });
+
+      expect(result.outcome).toBe('failed');
+      if (result.outcome === 'failed') {
+        expect(result.failure.message).toContain('vitest.uncommitted.config.ts');
+        expect(result.failure.message).toContain('test:uncommitted');
+      }
+      expect(validation.lastInput).toBeUndefined();
+      expect(events.some((e) => e.type === 'validate.unwired_vitest_config')).toBe(true);
+    });
+  });
+
+  describe('unwired CI workflow step gate', () => {
+    function makeCiWiringCtx(scripts: Record<string, string> = {}) {
+      const { ctx, events, artifacts } = makeCtx();
+      const withStart = { ...ctx, startCommitSha: 'start-sha' } as typeof ctx;
+      const git = withStart.git as import('../../../test-doubles/fake-git-port.js').FakeGitPort;
+      git.headByCwd.set(withStart.cwd, 'head-sha');
+      git.createdFilesResults.set('start-sha|head-sha', []);
+      git.worktreeFileContents.set(`${withStart.cwd}:package.json`, JSON.stringify({ scripts }));
+      return { ctx: withStart, events, artifacts, git };
+    }
+
+    it('fails closed when a modified workflow adds an unwired script step, without executing it', async () => {
+      const { ctx, git, events, artifacts } = makeCiWiringCtx({
+        'check:migrations': 'tsx scripts/check-migrations.ts',
+      });
+      git.changedFilesResults.set('start-sha|head-sha', ['.github/workflows/ci.yml']);
+      git.fileContentResults.set(
+        `start-sha:.github/workflows/ci.yml`,
+        `jobs:\n  ci:\n    steps:\n      - name: Build\n        run: pnpm build\n`,
+      );
+      git.worktreeFileContents.set(
+        `${ctx.cwd}:.github/workflows/ci.yml`,
+        `jobs:\n  ci:\n    steps:\n      - name: Build\n        run: pnpm build\n      - name: Verify migrations\n        run: pnpm check:migrations\n`,
+      );
+
+      const { runValidation, validation } = deps('passed');
+      const result = await new ValidateHandler({
+        runValidation,
+        commands: ['pnpm build'],
+        timeoutSeconds: 300,
+        logDir: '/tmp/wt/.ai-runs/r1/validate',
+        fixValidateEnabled: false,
+      }).run(ctx);
+
+      expect(result.outcome).toBe('failed');
+      expect(validation.lastInput).toBeUndefined();
+      expect(events.some((e) => e.type === 'validate.unwired_ci_workflow_step')).toBe(true);
+      const failureJson = await artifacts.read(ctx.runUuid, 'validate/failure.json');
+      expect(failureJson).toContain('.github/workflows/ci.yml');
+      expect(failureJson).toContain('Verify migrations');
+      expect(failureJson).toContain('pnpm check:migrations');
+    });
+
+    it('passes when the newly added CI workflow script is wired in commands', async () => {
+      const { ctx, git } = makeCiWiringCtx();
+      git.changedFilesResults.set('start-sha|head-sha', ['.github/workflows/ci.yml']);
+      git.fileContentResults.set(
+        `start-sha:.github/workflows/ci.yml`,
+        `jobs:\n  ci:\n    steps:\n      - name: Build\n        run: pnpm build\n`,
+      );
+      git.worktreeFileContents.set(
+        `${ctx.cwd}:.github/workflows/ci.yml`,
+        `jobs:\n  ci:\n    steps:\n      - name: Build\n        run: pnpm build\n      - name: Verify migrations\n        run: pnpm check:migrations\n`,
+      );
+
+      const { runValidation, validation } = deps('passed');
+      const result = await new ValidateHandler({
+        runValidation,
+        commands: ['pnpm build', 'pnpm check:migrations'],
+        timeoutSeconds: 300,
+        logDir: '/tmp/wt/.ai-runs/r1/validate',
+        fixValidateEnabled: true,
+      }).run(ctx);
+
+      expect(result.outcome).toBe('passed');
+      expect(validation.lastInput).toBeDefined();
+    });
+
+    it('combines modified vitest config and unwired CI workflow findings into one failure', async () => {
+      const { ctx, git, artifacts, events } = makeCiWiringCtx({
+        'test:assembly': 'vitest run --config vitest.assembly.config.ts',
+      });
+      git.changedFilesResults.set('start-sha|head-sha', [
+        'vitest.assembly.config.ts',
+        '.github/workflows/ci.yml',
+      ]);
+      git.fileContentResults.set(
+        `start-sha:vitest.assembly.config.ts`,
+        `export default { test: { include: ['src/**/*.a.test.ts'] } };`,
+      );
+      git.worktreeFileContents.set(
+        `${ctx.cwd}:vitest.assembly.config.ts`,
+        `export default { test: { include: ['src/**/*.a.test.ts', 'src/**/*.b.test.ts'] } };`,
+      );
+      git.fileContentResults.set(
+        `start-sha:.github/workflows/ci.yml`,
+        `jobs:\n  ci:\n    steps:\n      - run: pnpm build\n`,
+      );
+      git.worktreeFileContents.set(
+        `${ctx.cwd}:.github/workflows/ci.yml`,
+        `jobs:\n  ci:\n    steps:\n      - run: pnpm build\n      - name: Security\n        run: pnpm check:security\n`,
+      );
+
+      const { runValidation } = deps('passed');
+      const result = await new ValidateHandler({
+        runValidation,
+        commands: ['pnpm build'],
+        timeoutSeconds: 300,
+        logDir: '/tmp/wt/.ai-runs/r1/validate',
+        fixValidateEnabled: true,
+      }).run(ctx);
+
+      expect(result.outcome).toBe('deferred');
+      expect(events.some((e) => e.type === 'validate.unwired_vitest_config')).toBe(true);
+      expect(events.some((e) => e.type === 'validate.unwired_ci_workflow_step')).toBe(true);
+      const failureJson = await artifacts.read(ctx.runUuid, 'validate/failure.json');
+      expect(failureJson).toContain('vitest.assembly.config.ts');
+      expect(failureJson).toContain('.github/workflows/ci.yml');
+      expect(failureJson).toContain('check:security');
+    });
   });
 
   describe('failed command log persistence to ctx.artifacts', () => {

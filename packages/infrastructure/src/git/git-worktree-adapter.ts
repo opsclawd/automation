@@ -21,12 +21,34 @@ export class GitWorktreeAdapter implements GitPort, ArtifactGuardPort {
     this.excludePatterns = Object.freeze([...excludePatterns]);
     this.patternMatchers = Object.freeze(
       this.excludePatterns.map((pattern) => {
+        if (pattern.endsWith('/')) {
+          const dir = pattern.slice(0, -1);
+          if (dir.includes('/')) {
+            return (file: string): boolean => file === dir || file.startsWith(`${dir}/`);
+          }
+          return (file: string, basename: string): boolean =>
+            file === dir || file.startsWith(`${dir}/`) || basename === dir;
+        }
         if (pattern.includes('*')) {
           const regexStr =
-            '^' + pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*') + '$';
+            '^' +
+            pattern
+              .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+              .replace(/\*\*/g, '__GLOBSTAR__')
+              .replace(/\*/g, '[^/]*')
+              .replace(/__GLOBSTAR__/g, '.*') +
+            '$';
           const regex = new RegExp(regexStr);
+          const dirPrefix = pattern.endsWith('/**') ? pattern.slice(0, -3) : undefined;
+          if (pattern.includes('/')) {
+            return (file: string): boolean =>
+              regex.test(file) || (dirPrefix !== undefined && file === dirPrefix);
+          }
           return (file: string, basename: string): boolean =>
             regex.test(file) || regex.test(basename);
+        }
+        if (pattern.includes('/')) {
+          return (file: string): boolean => file === pattern;
         }
         return (file: string, basename: string): boolean =>
           file === pattern || basename === pattern;
@@ -61,6 +83,10 @@ export class GitWorktreeAdapter implements GitPort, ArtifactGuardPort {
       await git(repoLocalBasePath, ['worktree', 'add', worktreePath, branch]);
     } else {
       await git(repoLocalBasePath, ['worktree', 'add', '-b', branch, worktreePath, baseBranch]);
+    }
+
+    if (this.excludePatterns.length > 0) {
+      await this.seedArtifactExcludes(worktreePath);
     }
   }
 

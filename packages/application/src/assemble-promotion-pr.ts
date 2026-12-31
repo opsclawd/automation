@@ -9,6 +9,7 @@ export interface AssemblePromotionPrInput {
   localBasePath?: string | undefined;
   github?: GitHubPort | undefined;
   git?: GitPort | undefined;
+  initialStatus?: string | undefined;
 }
 
 export interface PromotionPrContent {
@@ -76,7 +77,7 @@ export async function assemblePromotionPr(
 | **Target Branch** | \`${batch.sourceBranch}\` |
 | **Candidate SHA** | \`${candidateSha}\` |
 | **Included Issues** | ${uniqueIssueNumbers.length} |
-| **Status** | Awaiting Operator Review |`);
+| **Status** | ${input.initialStatus ?? 'Awaiting Operator Review'} |`);
 
   // Batch Narrative & Overview
   sections.push(`### Overview & Cumulative Architecture
