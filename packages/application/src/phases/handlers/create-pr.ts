@@ -6,6 +6,7 @@ import { type ArtifactGuardPort, ProtectedArtifactCollisionError } from '../../p
 import {
   uncommittedSourcePaths,
   formatDirtyPaths,
+  isBlockedOrchestratorCommitArtifact,
 } from '../../artifacts/orchestrator-artifacts.js';
 import {
   isProtectedFilePath,
@@ -515,6 +516,36 @@ export class CreatePrHandler implements PhaseHandler {
             'Revert unpermitted changes to protected files before creating a PR.',
             writtenArtifacts,
           );
+        }
+
+        const blockedArtifactCandidates = changedInBranch.filter(
+          isBlockedOrchestratorCommitArtifact,
+        );
+        if (blockedArtifactCandidates.length > 0) {
+          let blockedArtifacts = blockedArtifactCandidates;
+          if (typeof ctx.git.listFilesAtCommit === 'function') {
+            try {
+              const resolvedHead = await ctx.git.resolveCommitSha(ctx.cwd, 'HEAD');
+              if (resolvedHead) {
+                const headFiles = new Set(await ctx.git.listFilesAtCommit(ctx.cwd, resolvedHead));
+                blockedArtifacts = blockedArtifactCandidates.filter((p) => headFiles.has(p));
+              }
+            } catch {
+              // If tree inspection fails on a synthetic SHA, retain changedFiles matches
+            }
+          }
+          if (blockedArtifacts.length > 0) {
+            const msg = `PR creation blocked: orchestrator artifact files committed in branch: ${blockedArtifacts.join(', ')}`;
+            emit('create_pr.blocked', 'error', msg, { paths: blockedArtifacts });
+            return this._fail(
+              ctx,
+              'git_failed',
+              msg,
+              false,
+              'Remove committed .ai-tmp/ or orchestrator validate/* artifact files before creating a PR.',
+              writtenArtifacts,
+            );
+          }
         }
       } catch {
         // Non-fatal if changedFiles probe errors; branch ancestry check above guarantees validity

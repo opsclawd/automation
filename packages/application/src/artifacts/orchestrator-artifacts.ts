@@ -17,6 +17,7 @@ export const ORCHESTRATOR_ARTIFACT_PATHS = Object.freeze([
   'result.json',
   'scratch-files.json',
   '.ai-tmp/scratch-files.json',
+  '.ai-tmp/**',
   'fix-validate-done.marker',
   'plan-review-passed.marker',
   'pr-summary.md',
@@ -50,6 +51,10 @@ export const ORCHESTRATOR_ARTIFACT_PATHS = Object.freeze([
   'architecture-review.md',
   'architecture-requirements.json',
   'validate/critical-files.json',
+  'validate/failure.json',
+  'validate/validation-result.json',
+  'validate/*.stdout.log',
+  'validate/*.stderr.log',
 ] as const);
 
 export const ORCHESTRATOR_PATCH_EXCLUDE = '*.patch';
@@ -106,7 +111,13 @@ export function formatOrchestratorOwnedUntrackedPathsForPrompt(paths: readonly s
 
 function patternToRegExp(pattern: string): RegExp {
   const regexString =
-    '^' + pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*') + '$';
+    '^' +
+    pattern
+      .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*\*/g, '__GLOBSTAR__')
+      .replace(/\*/g, '[^/]*')
+      .replace(/__GLOBSTAR__/g, '.*') +
+    '$';
   return new RegExp(regexString);
 }
 
@@ -123,8 +134,32 @@ export function isOrchestratorArtifactPattern(path: string): boolean {
   if (!path || typeof path !== 'string') return false;
   const normalized = path.replace(/\r$/, '').replace(/^(\.\/|\/)+/, '');
   if (!normalized) return false;
-  if (normalized.startsWith('.ai/')) return true;
+  if (
+    normalized.startsWith('.ai/') ||
+    normalized === '.ai-tmp' ||
+    normalized.startsWith('.ai-tmp/')
+  ) {
+    return true;
+  }
   return getOrchestratorRegexes().some((regex) => regex.test(normalized));
+}
+
+const BLOCKED_VALIDATE_ARTIFACT_PATTERNS: readonly RegExp[] = [
+  /^validate\/failure\.json$/,
+  /^validate\/validation-result\.json$/,
+  /^validate\/critical-files\.json$/,
+  /^validate\/[^/]+\.stdout\.log$/,
+  /^validate\/[^/]+\.stderr\.log$/,
+];
+
+export function isBlockedOrchestratorCommitArtifact(path: string): boolean {
+  if (!path || typeof path !== 'string') return false;
+  const normalized = path.replace(/\r$/, '').replace(/^(\.\/|\/)+/, '');
+  if (!normalized) return false;
+  if (normalized === '.ai-tmp' || normalized.startsWith('.ai-tmp/')) {
+    return true;
+  }
+  return BLOCKED_VALIDATE_ARTIFACT_PATTERNS.some((regex) => regex.test(normalized));
 }
 
 export function isProtectedArtifactCandidate(path: string): boolean {
@@ -287,10 +322,7 @@ export function parseGitStatusPaths(status: string): string[] {
 }
 
 export function uncommittedSourcePaths(status: string): string[] {
-  const compiledRegexes = getOrchestratorRegexes();
-  return parseGitStatusPaths(status).filter(
-    (path) => !compiledRegexes.some((regex) => regex.test(path)),
-  );
+  return parseGitStatusPaths(status).filter((path) => !isOrchestratorArtifactPattern(path));
 }
 
 export function isUntrackedOrAddedStatusLine(line: string): boolean {

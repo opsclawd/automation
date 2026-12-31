@@ -1,12 +1,18 @@
 import type { ReleaseBatch } from '@ai-sdlc/domain';
 import type { GitHubPort } from './ports/github-port.js';
 
+export interface PromotionPrCiStatus {
+  state: 'passed' | 'failed' | 'pending';
+  details?: string | undefined;
+}
+
 export interface RefreshPromotionPrOptions {
   github: GitHubPort;
   repoFullName: string;
   prNumber: number;
   batch: ReleaseBatch;
   candidateSha?: string | undefined;
+  ciStatus?: PromotionPrCiStatus | undefined;
 }
 
 /**
@@ -21,6 +27,7 @@ export function refreshPromotionPrBody(
   existingBody: string,
   candidateSha: string,
   issueNumbers: number[],
+  ciStatus?: PromotionPrCiStatus,
 ): string {
   const uniqueIssueNumbers = [...new Set(issueNumbers)].sort((a, b) => a - b);
   const closesLines = uniqueIssueNumbers.map((num) => `Closes #${num}`).join('\n');
@@ -71,7 +78,39 @@ export function refreshPromotionPrBody(
     body = body.replace(tableIssueCountRegex, `$1${uniqueIssueNumbers.length}$3`);
   }
 
-  // 5. Update Closes references
+  // 5. Update Status row and Remote CI Status section if ciStatus is provided
+  if (ciStatus) {
+    const statusLabel =
+      ciStatus.state === 'failed'
+        ? 'CI Failed — Action Required'
+        : ciStatus.state === 'pending'
+          ? 'CI Pending — Awaiting Checks'
+          : 'Awaiting Operator Review';
+    const tableStatusRegex = /(\|\s*\*\*Status\*\*\s*\|\s*)([^|\n]+?)(\s*\|)/gi;
+    if (tableStatusRegex.test(body)) {
+      body = body.replace(tableStatusRegex, `$1${statusLabel}$3`);
+    }
+
+    const remoteCiSectionRegex = /\n*### Remote CI Status[\s\S]*?(?=(?:\n##[#]?\s|$))/i;
+    if (ciStatus.state === 'passed') {
+      body = body.replace(remoteCiSectionRegex, '');
+    } else {
+      const detailText =
+        ciStatus.state === 'failed'
+          ? `Remote GitHub Actions CI checks failed.${ciStatus.details ? `\n\n${ciStatus.details}` : ''}`
+          : `Remote GitHub Actions CI checks are pending. Waiting for checks to complete before operator review.${ciStatus.details ? `\n\n${ciStatus.details}` : ''}`;
+      const newSection = `### Remote CI Status\n\n${detailText}`;
+      if (remoteCiSectionRegex.test(body)) {
+        body = body.replace(remoteCiSectionRegex, `\n\n${newSection}`);
+      } else if (/^### Linked Issues\b/im.test(body)) {
+        body = body.replace(/(^### Linked Issues\b)/im, `${newSection}\n\n$1`);
+      } else {
+        body = `${body.trimEnd()}\n\n${newSection}`;
+      }
+    }
+  }
+
+  // 6. Update Closes references
   if (closesLines) {
     const linkedIssuesRegex = /(### Linked Issues)([\s\S]*?)(?=(?:\n##[#]?\s|$))/i;
     if (linkedIssuesRegex.test(body)) {
@@ -111,7 +150,12 @@ export async function refreshPromotionPr(options: RefreshPromotionPrOptions): Pr
   );
 
   const existingBody = existingPr.body ?? '';
-  const refreshedBody = refreshPromotionPrBody(existingBody, candidateSha, uniqueIssueNumbers);
+  const refreshedBody = refreshPromotionPrBody(
+    existingBody,
+    candidateSha,
+    uniqueIssueNumbers,
+    options.ciStatus,
+  );
 
   let refreshedTitle: string | undefined;
   const defaultTitlePrefix = `Release ${batch.id}:`;

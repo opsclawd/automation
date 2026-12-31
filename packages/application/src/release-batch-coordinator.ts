@@ -48,6 +48,9 @@ import { safeDispatchReleaseBatchNotification } from './ports.js';
 import type { InterItemMaintenanceService } from './inter-item-maintenance.js';
 import { assemblePromotionPr } from './assemble-promotion-pr.js';
 import { refreshPromotionPr } from './refresh-promotion-pr.js';
+import { isBlockedOrchestratorCommitArtifact } from './artifacts/orchestrator-artifacts.js';
+import { isCiWorkflowPath } from './ci-workflow-wiring.js';
+import type { PullRequestSummary } from './ports.js';
 
 export type ReconciliationAction =
   | 'idle'
@@ -63,6 +66,9 @@ export type ReconciliationAction =
   | 'maintenance_run'
   | 'candidate_captured'
   | 'promotion_pr_created'
+  | 'promotion_ci_failed'
+  | 'promotion_ci_pending'
+  | 'promotion_ci_passed'
   | 'source_drift_detected'
   | 'source_drift_integrated'
   | 'promotion_completed'
@@ -121,6 +127,10 @@ export interface ReleaseBatchCoordinatorDeps {
   executionPolicy?: ExecutionPolicy | undefined;
   pinnedRuntime?: PinnedRuntime | undefined;
   releaseBatchNotification?: ReleaseBatchNotificationPort | undefined;
+  verifyPromotionCi?: boolean | undefined;
+  promotionCiTimeoutMs?: number | undefined;
+  promotionCiPollIntervalMs?: number | undefined;
+  sleep?: ((ms: number) => Promise<void>) | undefined;
   now?: (() => Date) | undefined;
   logger?: {
     info?: (msg: string) => void;
@@ -324,7 +334,9 @@ export class ReleaseBatchCoordinator {
     if (unmergedItems.length === 0) {
       if (
         !isAllItemsMergedAllowedStatus(batch.status) &&
-        !this.isPromotionRecoveryEligible(batch)
+        !this.isPromotionRecoveryEligible(batch) &&
+        !this.isPreApprovalPromotionCiRecoveryEligible(batch) &&
+        !this.isOrchestratorArtifactsRecoveryEligible(batch)
       ) {
         this.deps.logger?.warn?.(
           `Release batch ${batch.id} has unexpected status '${batch.status}' with all items merged; reconciliation skipped`,
@@ -354,6 +366,75 @@ export class ReleaseBatchCoordinator {
     }
 
     if (unmergedItems.length === 0) {
+      // Recover from orchestrator_artifacts_committed if the release branch was cleaned up
+      if (this.isOrchestratorArtifactsRecoveryEligible(batch)) {
+        const repo = this.deps.repositoryPort.findById(batch.repoId);
+        if (this.deps.git && repo) {
+          try {
+            await this.deps.git.fetch(repo.localBasePath, 'origin', batch.releaseBranch);
+            const remoteReleaseSha = await this.deps.git.resolveRef(
+              repo.localBasePath,
+              `origin/${batch.releaseBranch}`,
+            );
+            let baseSha: string | undefined = batch.sourceStartSha;
+            if (!baseSha) {
+              await this.deps.git.fetch(repo.localBasePath, 'origin', batch.sourceBranch);
+              baseSha = await this.deps.git.resolveRef(
+                repo.localBasePath,
+                `origin/${batch.sourceBranch}`,
+              );
+            }
+            if (remoteReleaseSha && baseSha) {
+              const remaining = await this.findCommittedBlockedOrchestratorArtifacts(
+                repo.localBasePath,
+                baseSha,
+                remoteReleaseSha,
+              );
+              if (remaining.length > 0) {
+                const nextReason = `orchestrator_artifacts_committed: ${remaining.join(', ')}`;
+                if (nextReason !== batch.blockedReason) {
+                  batch = markBatchBlocked(batch, nextReason);
+                  this.deps.releaseBatchRepository.update(batch);
+                }
+                return {
+                  batchId: batch.id,
+                  batchStatus: batch.status,
+                  currentPosition: batch.currentPosition,
+                  actions: actions.length > 0 ? actions : ['idle'],
+                  batch,
+                };
+              }
+              batch = unblockBatch(batch);
+              this.deps.releaseBatchRepository.update(batch);
+              actions.push('unblocked');
+              this.publishEvent(batch, {
+                type: 'release_batch.unblocked',
+                level: 'info',
+                message: `release-batch ${batch.id} unblocked: orchestrator artifacts removed from ${batch.releaseBranch}`,
+                timestamp: now,
+                metadata: { releaseBatchId: batch.id },
+              });
+            }
+          } catch (err) {
+            this.deps.logger?.warn?.(
+              `Failed during orchestrator_artifacts_committed recovery for batch ${batch.id}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+            return {
+              batchId: batch.id,
+              batchStatus: batch.status,
+              currentPosition: batch.currentPosition,
+              actions: actions.length > 0 ? actions : ['idle'],
+              batch,
+            };
+          }
+        }
+      }
+
+      // Recover from pre-approval promotion_ci_failed if remote CI turned green or pending
+      if (this.isPreApprovalPromotionCiRecoveryEligible(batch)) {
+        return this.reconcilePreApprovalPromotionCiRecovery(batch, now, actions);
+      }
+
       // If batch is still in building status, complete build stage and attempt candidate capture
       if (batch.status === 'building') {
         actions.push('build_completed');
@@ -447,7 +528,38 @@ export class ReleaseBatchCoordinator {
                 };
               }
 
-              // Source is contained! Capture candidate
+              // Source is contained! Check for committed orchestrator artifacts before candidate capture
+              const baseForArtifactCheck = batch.sourceStartSha ?? remoteSourceSha;
+              const blockedArtifacts = await this.findCommittedBlockedOrchestratorArtifacts(
+                repo.localBasePath,
+                baseForArtifactCheck,
+                remoteReleaseSha,
+              );
+              if (blockedArtifacts.length > 0) {
+                const reason = `orchestrator_artifacts_committed: ${blockedArtifacts.join(', ')}`;
+                batch = this.blockBatchAndNotify(batch, reason);
+                this.deps.releaseBatchRepository.update(batch);
+                actions.push('blocked');
+                this.publishEvent(batch, {
+                  type: 'release_batch.blocked',
+                  level: 'warn',
+                  message: `release-batch ${batch.id} blocked before promotion: orchestrator artifacts committed (${blockedArtifacts.join(', ')})`,
+                  timestamp: now,
+                  metadata: {
+                    releaseBatchId: batch.id,
+                    paths: blockedArtifacts,
+                  },
+                });
+                return {
+                  batchId: batch.id,
+                  batchStatus: batch.status,
+                  currentPosition: batch.currentPosition,
+                  actions,
+                  batch,
+                };
+              }
+
+              // Capture candidate
               const candidateTreeSha = await this.deps.git.treeSha(
                 repo.localBasePath,
                 remoteReleaseSha,
@@ -470,12 +582,36 @@ export class ReleaseBatchCoordinator {
 
               batch = await this.ensurePromotionPr(batch, remoteReleaseSha, now, actions);
 
-              this.dispatchNotification(batch, 'awaiting_manual_test', {
-                candidateSha: remoteReleaseSha,
-                ...(batch.promotionPrNumber !== undefined
-                  ? { promotionPrNumber: batch.promotionPrNumber }
-                  : {}),
-              });
+              const shouldVerifyCi = Boolean(
+                batch.promotionPrNumber &&
+                this.deps.github &&
+                (await this.hasGitHubWorkflows(repo.localBasePath, remoteReleaseSha)),
+              );
+              if (shouldVerifyCi && batch.promotionPrNumber) {
+                const ciResult = await this.verifyPromotionPrCi(
+                  batch,
+                  repo,
+                  batch.promotionPrNumber,
+                  remoteReleaseSha,
+                  now,
+                  actions,
+                  { poll: true },
+                );
+                batch = ciResult.batch;
+                if (ciResult.effectiveStatus === 'passed') {
+                  this.dispatchNotification(batch, 'awaiting_manual_test', {
+                    candidateSha: remoteReleaseSha,
+                    promotionPrNumber: batch.promotionPrNumber,
+                  });
+                }
+              } else {
+                this.dispatchNotification(batch, 'awaiting_manual_test', {
+                  candidateSha: remoteReleaseSha,
+                  ...(batch.promotionPrNumber !== undefined
+                    ? { promotionPrNumber: batch.promotionPrNumber }
+                    : {}),
+                });
+              }
 
               return {
                 batchId: batch.id,
@@ -614,6 +750,106 @@ export class ReleaseBatchCoordinator {
           batch.candidateSha
         ) {
           batch = await this.ensurePromotionPr(batch, batch.candidateSha, now, actions);
+        }
+
+        if (
+          batch.status === 'awaiting_manual_test' &&
+          batch.promotionPrNumber &&
+          batch.candidateSha &&
+          this.deps.github
+        ) {
+          const repo = this.deps.repositoryPort.findById(batch.repoId);
+          const promotionPrNumber = batch.promotionPrNumber;
+          if (repo && (await this.hasGitHubWorkflows(repo.localBasePath, batch.candidateSha))) {
+            let existingPrBody: string | undefined;
+            try {
+              const existingPr = await this.deps.github.getPr(repo.fullName, promotionPrNumber);
+              existingPrBody = existingPr.body;
+            } catch {
+              // best effort
+            }
+            let readiness: PrMergeReadiness;
+            try {
+              readiness = await this.deps.github.getPrMergeReadiness(
+                repo.fullName,
+                promotionPrNumber,
+              );
+            } catch (err) {
+              this.deps.logger?.warn?.(
+                `Failed checking promotion PR #${promotionPrNumber} CI status: ${err}`,
+              );
+              return {
+                batchId: batch.id,
+                batchStatus: batch.status,
+                currentPosition: batch.currentPosition,
+                actions,
+                batch,
+              };
+            }
+            const effectiveStatus = this.resolveEffectivePromotionCiStatus(readiness, true);
+            if (effectiveStatus === 'failed') {
+              const reason = `promotion_ci_failed: PR #${promotionPrNumber} CI checks failed${readiness.details ? ` (${readiness.details})` : ''}`;
+              batch = this.blockBatchAndNotify(batch, reason, 'promotion_blocked');
+              this.deps.releaseBatchRepository.update(batch);
+              actions.push('blocked', 'promotion_ci_failed');
+              try {
+                await refreshPromotionPr({
+                  github: this.deps.github,
+                  repoFullName: repo.fullName,
+                  prNumber: promotionPrNumber,
+                  batch,
+                  candidateSha: batch.candidateSha,
+                  ciStatus: { state: 'failed', details: readiness.details },
+                });
+              } catch {
+                // best effort
+              }
+              this.publishEvent(batch, {
+                type: 'release_batch.promotion_ci_failed',
+                level: 'warn',
+                message: `release-batch ${batch.id} promotion PR #${promotionPrNumber} remote CI failed`,
+                timestamp: now,
+                metadata: {
+                  releaseBatchId: batch.id,
+                  prNumber: promotionPrNumber,
+                  ...(readiness.details ? { details: readiness.details } : {}),
+                },
+              });
+            } else if (
+              effectiveStatus === 'passed' &&
+              existingPrBody &&
+              (existingPrBody.includes('CI Pending — Awaiting Checks') ||
+                existingPrBody.includes('CI Failed — Action Required'))
+            ) {
+              try {
+                await refreshPromotionPr({
+                  github: this.deps.github,
+                  repoFullName: repo.fullName,
+                  prNumber: promotionPrNumber,
+                  batch,
+                  candidateSha: batch.candidateSha,
+                  ciStatus: { state: 'passed' },
+                });
+              } catch {
+                // best effort
+              }
+              actions.push('promotion_ci_passed');
+              this.publishEvent(batch, {
+                type: 'release_batch.promotion_ci_passed',
+                level: 'info',
+                message: `release-batch ${batch.id} promotion PR #${promotionPrNumber} remote CI passed`,
+                timestamp: now,
+                metadata: {
+                  releaseBatchId: batch.id,
+                  prNumber: promotionPrNumber,
+                },
+              });
+              this.dispatchNotification(batch, 'awaiting_manual_test', {
+                candidateSha: batch.candidateSha,
+                promotionPrNumber,
+              });
+            }
+          }
         }
       }
 
@@ -879,6 +1115,38 @@ export class ReleaseBatchCoordinator {
         }
       }
 
+      // Check if an item PR for ai/issue-<n> -> releaseBranch already exists on GitHub
+      const existingPrCheck = await this.reconcileExistingPrForItem(
+        batch,
+        currentItem,
+        now,
+        actions,
+        freshBaseSha,
+      );
+      if (existingPrCheck.handled && existingPrCheck.result) {
+        return existingPrCheck.result;
+      }
+      batch = existingPrCheck.batch;
+
+      if (currentItem.prNumber && this.deps.github) {
+        const prResult = await this.checkAndReconcilePrMerge(
+          batch,
+          currentItem.position,
+          currentItem.prNumber,
+          now,
+        );
+        if (prResult.certifyResult) {
+          return prResult.certifyResult;
+        }
+        return {
+          batchId: prResult.batch.id,
+          batchStatus: prResult.batch.status,
+          currentPosition: prResult.batch.currentPosition,
+          actions: [...actions, ...prResult.actions],
+          batch: prResult.batch,
+        };
+      }
+
       // Admit successor with certified fresh SHA
       const admissionResult = await this.admitSuccessor(batch, currentItem, now, freshBaseSha);
       batch = admissionResult.batch;
@@ -895,6 +1163,37 @@ export class ReleaseBatchCoordinator {
 
     // Case 2: Current item has been marked active/blocked but runUuid might be missing (crash window)
     if (!currentItem.runUuid) {
+      const existingPrCheck = await this.reconcileExistingPrForItem(
+        batch,
+        currentItem,
+        now,
+        actions,
+        currentItem.baseSha ?? this.resolveBaseShaForPosition(batch, currentItem.position),
+      );
+      if (existingPrCheck.handled && existingPrCheck.result) {
+        return existingPrCheck.result;
+      }
+      batch = existingPrCheck.batch;
+
+      if (currentItem.prNumber && this.deps.github) {
+        const prResult = await this.checkAndReconcilePrMerge(
+          batch,
+          currentItem.position,
+          currentItem.prNumber,
+          now,
+        );
+        if (prResult.certifyResult) {
+          return prResult.certifyResult;
+        }
+        return {
+          batchId: prResult.batch.id,
+          batchStatus: prResult.batch.status,
+          currentPosition: prResult.batch.currentPosition,
+          actions: [...actions, ...prResult.actions],
+          batch: prResult.batch,
+        };
+      }
+
       const existingRun = this.findMatchingRun(
         batch.repoId,
         currentItem.issueNumber,
@@ -1206,7 +1505,39 @@ export class ReleaseBatchCoordinator {
     }
 
     // Check and reconcile PR merge status if GitHub port and PR metadata are available
-    const latestItem = batch.items.find((i) => i.position === currentItem.position);
+    let latestItem = batch.items.find((i) => i.position === currentItem.position);
+    if (!latestItem?.prNumber && run.status !== 'failed' && run.status !== 'cancelled') {
+      const existingPrCheck = await this.reconcileExistingPrForItem(
+        batch,
+        latestItem ?? currentItem,
+        now,
+        actions,
+      );
+      if (existingPrCheck.handled && existingPrCheck.result) {
+        return existingPrCheck.result;
+      }
+      batch = existingPrCheck.batch;
+
+      if (currentItem.prNumber && this.deps.github) {
+        const prResult = await this.checkAndReconcilePrMerge(
+          batch,
+          currentItem.position,
+          currentItem.prNumber,
+          now,
+        );
+        if (prResult.certifyResult) {
+          return prResult.certifyResult;
+        }
+        return {
+          batchId: prResult.batch.id,
+          batchStatus: prResult.batch.status,
+          currentPosition: prResult.batch.currentPosition,
+          actions: [...actions, ...prResult.actions],
+          batch: prResult.batch,
+        };
+      }
+      latestItem = batch.items.find((i) => i.position === currentItem.position);
+    }
     const prNum = latestItem?.prNumber;
     if (this.deps.github && prNum && run.status !== 'failed' && run.status !== 'cancelled') {
       const prResult = await this.checkAndReconcilePrMerge(batch, currentItem.position, prNum, now);
@@ -2212,5 +2543,440 @@ export class ReleaseBatchCoordinator {
         }
       }
     }
+  }
+
+  private async findCommittedBlockedOrchestratorArtifacts(
+    localBasePath: string,
+    baseSha: string,
+    headSha: string,
+  ): Promise<string[]> {
+    if (!this.deps.git?.changedFiles) {
+      return [];
+    }
+    const changed = await this.deps.git.changedFiles(localBasePath, baseSha, headSha);
+    const candidates = changed.filter(isBlockedOrchestratorCommitArtifact);
+    if (candidates.length === 0) {
+      return [];
+    }
+    if (typeof this.deps.git.listFilesAtCommit === 'function') {
+      try {
+        const headFiles = new Set(await this.deps.git.listFilesAtCommit(localBasePath, headSha));
+        return candidates.filter((p) => headFiles.has(p));
+      } catch {
+        // Retain changedFiles matches if tree inspection fails on synthetic SHAs
+      }
+    }
+    return candidates;
+  }
+
+  private isOrchestratorArtifactsRecoveryEligible(batch: ReleaseBatch): boolean {
+    if (
+      batch.status !== 'blocked' ||
+      !batch.blockedReason?.startsWith('orchestrator_artifacts_committed')
+    ) {
+      return false;
+    }
+    if (batch.items.length === 0 || batch.items.some((i) => i.status !== 'merged')) {
+      return false;
+    }
+    if (!this.deps.git) {
+      return false;
+    }
+    return this.deps.repositoryPort.findById(batch.repoId) !== undefined;
+  }
+
+  private async findExistingItemPrForReleaseBranch(
+    batch: ReleaseBatch,
+    issueNumber: number,
+  ): Promise<{ merged?: PullRequestSummary; open?: PullRequestSummary }> {
+    if (!this.deps.github?.listPullRequests) {
+      return {};
+    }
+    const repo = this.deps.repositoryPort.findById(batch.repoId);
+    if (!repo) {
+      return {};
+    }
+    try {
+      const prs = await this.deps.github.listPullRequests({
+        repoFullName: repo.fullName,
+        headBranch: `ai/issue-${issueNumber}`,
+        baseBranch: batch.releaseBranch,
+        state: 'all',
+      });
+      const merged = prs.find((p) => p.state === 'merged');
+      const open = prs.find((p) => p.state === 'open');
+      return {
+        ...(merged ? { merged } : {}),
+        ...(open ? { open } : {}),
+      };
+    } catch {
+      return {};
+    }
+  }
+
+  private async reconcileExistingPrForItem(
+    batch: ReleaseBatch,
+    item: ReleaseBatchItem,
+    now: Date,
+    actions: ReconciliationAction[],
+    baseSha?: string,
+  ): Promise<{ handled: boolean; batch: ReleaseBatch; result?: ReconcileBatchResult }> {
+    const { merged, open } = await this.findExistingItemPrForReleaseBranch(batch, item.issueNumber);
+
+    if (merged) {
+      let mergedCommitSha = merged.mergeCommitSha ?? 'unknown-merge-sha';
+      const repo = this.deps.repositoryPort.findById(batch.repoId);
+      if (this.deps.git && repo) {
+        try {
+          await this.deps.git.fetch(repo.localBasePath, 'origin', batch.releaseBranch);
+          const remoteSha = await this.deps.git.resolveRef(
+            repo.localBasePath,
+            `origin/${batch.releaseBranch}`,
+          );
+          if (remoteSha) {
+            mergedCommitSha = remoteSha;
+          }
+        } catch {
+          // fall back to merged.mergeCommitSha
+        }
+      }
+
+      if (item.status === 'pending') {
+        batch = admitItem(batch, item.position, {
+          ...(baseSha ? { baseSha } : {}),
+          now,
+        });
+      } else if (item.status === 'blocked') {
+        batch = unblockItem(batch, item.position);
+      }
+
+      if (item.prNumber !== merged.number) {
+        batch = attachItemPr(batch, item.position, merged.number);
+      }
+      this.deps.releaseBatchRepository.update(batch);
+
+      const certifyResult = await this.certifyItemMerged({
+        batchId: batch.id,
+        position: item.position,
+        mergedCommitSha,
+        now,
+      });
+      return { handled: true, batch: certifyResult.batch, result: certifyResult };
+    }
+
+    if (open) {
+      if (!item.prNumber) {
+        if (item.status === 'pending') {
+          batch = admitItem(batch, item.position, {
+            ...(baseSha ? { baseSha } : {}),
+            now,
+          });
+        } else if (item.status === 'blocked' && !item.runUuid) {
+          batch = unblockItem(batch, item.position);
+        }
+
+        batch = attachItemPr(batch, item.position, open.number);
+        this.deps.releaseBatchRepository.update(batch);
+        actions.push('pr_attached');
+      }
+
+      if (!item.runUuid) {
+        const prResult = await this.checkAndReconcilePrMerge(
+          batch,
+          item.position,
+          item.prNumber ?? open.number,
+          now,
+        );
+        if (prResult.certifyResult) {
+          return {
+            handled: true,
+            batch: prResult.certifyResult.batch,
+            result: prResult.certifyResult,
+          };
+        }
+        return {
+          handled: true,
+          batch: prResult.batch,
+          result: {
+            batchId: prResult.batch.id,
+            batchStatus: prResult.batch.status,
+            currentPosition: prResult.batch.currentPosition,
+            actions: [...actions, ...prResult.actions],
+            batch: prResult.batch,
+          },
+        };
+      }
+    }
+
+    return { handled: false, batch };
+  }
+
+  private async hasGitHubWorkflows(
+    repoLocalBasePath: string,
+    candidateSha: string,
+  ): Promise<boolean> {
+    if (this.deps.verifyPromotionCi === false) {
+      return false;
+    }
+    if (this.deps.verifyPromotionCi === true) {
+      return true;
+    }
+    if (!this.deps.git?.listFilesAtCommit) {
+      return false;
+    }
+    try {
+      const files = await this.deps.git.listFilesAtCommit(repoLocalBasePath, candidateSha);
+      return files.some(isCiWorkflowPath);
+    } catch (err) {
+      this.deps.logger?.warn?.(
+        `Failed to inspect GitHub workflows at ${candidateSha}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
+    }
+  }
+
+  private resolveEffectivePromotionCiStatus(
+    readiness: PrMergeReadiness,
+    workflowsPresent: boolean,
+  ): 'passed' | 'failed' | 'pending' {
+    if (readiness.ciStatus === 'failed') {
+      return 'failed';
+    }
+    if (readiness.ciStatus === 'pending') {
+      return 'pending';
+    }
+    if (workflowsPresent && readiness.ciStatus === 'passed' && readiness.checkCount === 0) {
+      return 'pending';
+    }
+    return 'passed';
+  }
+
+  private async verifyPromotionPrCi(
+    batch: ReleaseBatch,
+    repo: Repository,
+    prNumber: number,
+    candidateSha: string,
+    now: Date,
+    actions: ReconciliationAction[],
+    options?: { poll?: boolean },
+  ): Promise<{
+    batch: ReleaseBatch;
+    effectiveStatus: 'passed' | 'failed' | 'pending';
+    readiness: PrMergeReadiness;
+  }> {
+    const workflowsPresent = await this.hasGitHubWorkflows(repo.localBasePath, candidateSha);
+    const timeoutMs = options?.poll ? (this.deps.promotionCiTimeoutMs ?? 0) : 0;
+    const pollIntervalMs = this.deps.promotionCiPollIntervalMs ?? 15_000;
+    const deadline = Date.now() + timeoutMs;
+    const sleepFn = this.deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+
+    let readiness = await this.deps.github!.getPrMergeReadiness(repo.fullName, prNumber);
+    let effectiveStatus = this.resolveEffectivePromotionCiStatus(readiness, workflowsPresent);
+
+    while (effectiveStatus === 'pending' && Date.now() < deadline) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await sleepFn(Math.min(pollIntervalMs, remaining));
+      readiness = await this.deps.github!.getPrMergeReadiness(repo.fullName, prNumber);
+      effectiveStatus = this.resolveEffectivePromotionCiStatus(readiness, workflowsPresent);
+    }
+
+    if (effectiveStatus === 'failed') {
+      const reason = `promotion_ci_failed: PR #${prNumber} CI checks failed${readiness.details ? ` (${readiness.details})` : ''}`;
+      batch = this.blockBatchAndNotify(batch, reason, 'promotion_blocked');
+      this.deps.releaseBatchRepository.update(batch);
+      actions.push('blocked', 'promotion_ci_failed');
+      try {
+        await refreshPromotionPr({
+          github: this.deps.github!,
+          repoFullName: repo.fullName,
+          prNumber,
+          batch,
+          candidateSha,
+          ciStatus: { state: 'failed', details: readiness.details },
+        });
+      } catch {
+        // best effort
+      }
+      this.publishEvent(batch, {
+        type: 'release_batch.promotion_ci_failed',
+        level: 'warn',
+        message: `release-batch ${batch.id} promotion PR #${prNumber} remote CI failed`,
+        timestamp: now,
+        metadata: {
+          releaseBatchId: batch.id,
+          prNumber,
+          ...(readiness.details ? { details: readiness.details } : {}),
+        },
+      });
+    } else if (effectiveStatus === 'pending') {
+      actions.push('promotion_ci_pending');
+      const pendingDetails =
+        readiness.checkCount === 0
+          ? 'Waiting for GitHub Actions to report check runs.'
+          : readiness.details;
+      try {
+        await refreshPromotionPr({
+          github: this.deps.github!,
+          repoFullName: repo.fullName,
+          prNumber,
+          batch,
+          candidateSha,
+          ciStatus: { state: 'pending', details: pendingDetails },
+        });
+      } catch {
+        // best effort
+      }
+      this.publishEvent(batch, {
+        type: 'release_batch.promotion_ci_pending',
+        level: 'info',
+        message: `release-batch ${batch.id} promotion PR #${prNumber} remote CI pending`,
+        timestamp: now,
+        metadata: {
+          releaseBatchId: batch.id,
+          prNumber,
+        },
+      });
+    } else {
+      actions.push('promotion_ci_passed');
+      this.publishEvent(batch, {
+        type: 'release_batch.promotion_ci_passed',
+        level: 'info',
+        message: `release-batch ${batch.id} promotion PR #${prNumber} remote CI passed`,
+        timestamp: now,
+        metadata: {
+          releaseBatchId: batch.id,
+          prNumber,
+        },
+      });
+    }
+
+    return { batch, effectiveStatus, readiness };
+  }
+
+  private isPreApprovalPromotionCiRecoveryEligible(batch: ReleaseBatch): boolean {
+    if (batch.status !== 'blocked' || !batch.blockedReason?.startsWith('promotion_ci_failed')) {
+      return false;
+    }
+    if (batch.items.length === 0 || batch.items.some((i) => i.status !== 'merged')) {
+      return false;
+    }
+    if (!batch.candidateSha || batch.approvedCandidateSha !== undefined) {
+      return false;
+    }
+    if (batch.promotionPrNumber === undefined || !this.deps.github) {
+      return false;
+    }
+    return this.deps.repositoryPort.findById(batch.repoId) !== undefined;
+  }
+
+  private async reconcilePreApprovalPromotionCiRecovery(
+    batch: ReleaseBatch,
+    now: Date,
+    actions: ReconciliationAction[],
+  ): Promise<ReconcileBatchResult> {
+    const repo = this.deps.repositoryPort.findById(batch.repoId)!;
+    const prNumber = batch.promotionPrNumber!;
+    const candidateSha = batch.candidateSha!;
+    let readiness: PrMergeReadiness;
+    try {
+      readiness = await this.deps.github!.getPrMergeReadiness(repo.fullName, prNumber);
+    } catch (err) {
+      this.deps.logger?.warn?.(
+        `Failed checking promotion PR #${prNumber} CI status during recovery: ${err}`,
+      );
+      return {
+        batchId: batch.id,
+        batchStatus: batch.status,
+        currentPosition: batch.currentPosition,
+        actions: actions.length > 0 ? actions : ['idle'],
+        batch,
+      };
+    }
+    const workflowsPresent = await this.hasGitHubWorkflows(repo.localBasePath, candidateSha);
+    const effectiveStatus = this.resolveEffectivePromotionCiStatus(readiness, workflowsPresent);
+
+    if (effectiveStatus === 'failed') {
+      return {
+        batchId: batch.id,
+        batchStatus: batch.status,
+        currentPosition: batch.currentPosition,
+        actions: actions.length > 0 ? actions : ['idle'],
+        batch,
+      };
+    }
+
+    batch = unblockBatch(batch);
+    batch = transitionToAwaitingManualTest(batch, candidateSha, batch.candidateTreeSha, prNumber);
+    this.deps.releaseBatchRepository.update(batch);
+    actions.push('unblocked');
+
+    this.publishEvent(batch, {
+      type: 'release_batch.unblocked',
+      level: 'info',
+      message: `release-batch ${batch.id} unblocked: promotion PR #${prNumber} CI is now ${effectiveStatus}`,
+      timestamp: now,
+      metadata: {
+        releaseBatchId: batch.id,
+        prNumber,
+        effectiveStatus,
+      },
+    });
+
+    try {
+      await refreshPromotionPr({
+        github: this.deps.github!,
+        repoFullName: repo.fullName,
+        prNumber,
+        batch,
+        candidateSha,
+        ciStatus: {
+          state: effectiveStatus,
+          ...(effectiveStatus === 'pending' && readiness.checkCount === 0
+            ? { details: 'Waiting for GitHub Actions to report check runs.' }
+            : {}),
+        },
+      });
+    } catch {
+      // best effort
+    }
+
+    if (effectiveStatus === 'passed') {
+      actions.push('promotion_ci_passed');
+      this.publishEvent(batch, {
+        type: 'release_batch.promotion_ci_passed',
+        level: 'info',
+        message: `release-batch ${batch.id} promotion PR #${prNumber} remote CI passed`,
+        timestamp: now,
+        metadata: {
+          releaseBatchId: batch.id,
+          prNumber,
+        },
+      });
+      this.dispatchNotification(batch, 'awaiting_manual_test', {
+        candidateSha,
+        promotionPrNumber: prNumber,
+      });
+    } else {
+      actions.push('promotion_ci_pending');
+      this.publishEvent(batch, {
+        type: 'release_batch.promotion_ci_pending',
+        level: 'info',
+        message: `release-batch ${batch.id} promotion PR #${prNumber} remote CI pending`,
+        timestamp: now,
+        metadata: {
+          releaseBatchId: batch.id,
+          prNumber,
+        },
+      });
+    }
+
+    return {
+      batchId: batch.id,
+      batchStatus: batch.status,
+      currentPosition: batch.currentPosition,
+      actions,
+      batch,
+    };
   }
 }

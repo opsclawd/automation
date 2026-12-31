@@ -5,7 +5,7 @@ import { buildReviewFixFixPrompt } from '../review-fix-prompts.js';
 
 const SCRATCH_POLICY = [
   'Transient working files and scratch scripts MUST be written inside `.ai-tmp/`.',
-  '`.ai-tmp/` is already gitignored.',
+  '`.ai-tmp/` is excluded via worktree-local git excludes and must never be staged or committed.',
   'Nothing may be written to the worktree root unless it is a declared deliverable.',
 ] as const;
 

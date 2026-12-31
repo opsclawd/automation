@@ -48,10 +48,17 @@ export function classifyReleaseBatchBlocker(
   }
 
   const allItemsMerged = batch.items.length > 0 && batch.items.every((i) => i.status === 'merged');
+  const isRecoverableAllItemsMergedBlocked =
+    batch.status === 'blocked' &&
+    Boolean(
+      batch.blockedReason?.startsWith('promotion_ci_failed') ||
+      batch.blockedReason?.startsWith('orchestrator_artifacts_committed'),
+    );
   if (
     allItemsMerged &&
     batch.status !== 'cancelled' &&
-    !isAllItemsMergedAllowedStatus(batch.status)
+    !isAllItemsMergedAllowedStatus(batch.status) &&
+    !isRecoverableAllItemsMergedBlocked
   ) {
     return {
       owner: 'release',
@@ -153,7 +160,8 @@ export function classifyReleaseBatchBlocker(
   if (
     activeEffectiveReason === 'source_branch_advanced' ||
     activeEffectiveReason === 'release_branch_drift' ||
-    activeEffectiveReason === 'promotion_tree_mismatch'
+    activeEffectiveReason === 'promotion_tree_mismatch' ||
+    activeEffectiveReason.startsWith('orchestrator_artifacts_committed')
   ) {
     let action = `Release branch or source branch drift detected (${activeEffectiveReason}).`;
     if (activeEffectiveReason === 'source_branch_advanced') {
@@ -162,6 +170,8 @@ export function classifyReleaseBatchBlocker(
       action = `Release branch ${batch.releaseBranch} changed after candidate capture. Retest required via: releases resume --id ${batch.id}`;
     } else if (activeEffectiveReason === 'promotion_tree_mismatch') {
       action = `Promoted source branch content does not match approved candidate tree. Retest required.`;
+    } else if (activeEffectiveReason.startsWith('orchestrator_artifacts_committed')) {
+      action = `Orchestrator artifacts (.ai-tmp/ or validate/*) were committed to release branch ${batch.releaseBranch}. Remove the offending files from ${batch.releaseBranch} and resume via: releases resume --id ${batch.id}`;
     }
 
     return {

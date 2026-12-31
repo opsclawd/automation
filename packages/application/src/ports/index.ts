@@ -20,6 +20,8 @@ export type {
   GitHubIssueComment,
   PullRequest,
   PullRequestDetail,
+  ListPullRequestsInput,
+  PullRequestSummary,
   PullRequestReview,
   GitHubReviewComment,
   CreatePullRequestInput,

@@ -27,6 +27,20 @@ export interface PullRequestDetail extends PullRequest {
   body?: string;
 }
 
+export interface ListPullRequestsInput {
+  repoFullName: string;
+  headBranch?: string;
+  baseBranch?: string;
+  state?: 'open' | 'closed' | 'merged' | 'all';
+}
+
+export interface PullRequestSummary extends PullRequest {
+  headRefName: string;
+  baseRefName?: string;
+  mergeCommitSha?: string;
+  mergedAt?: string;
+}
+
 /** Raw GitHub review comment (wire shape from REST API).
  *  Distinct from the persisted `PrReviewComment` domain record in @ai-sdlc/domain. */
 export interface GitHubReviewComment {
@@ -70,6 +84,7 @@ export interface PrMergeReadiness {
   state: 'open' | 'closed' | 'merged';
   isMerged: boolean;
   ciStatus: 'passed' | 'failed' | 'pending';
+  checkCount?: number | undefined;
   mergeStateStatus?: 'clean' | 'blocked' | 'dirty' | 'behind' | 'unstable' | 'unknown' | undefined;
   autoMergeEnabled?: boolean | undefined;
   details?: string | undefined;
@@ -122,6 +137,7 @@ export interface GitHubPort {
     labels: { add?: string[]; remove?: string[] },
   ): Promise<void>;
   listReviews(repoFullName: string, prNumber: number): Promise<PullRequestReview[]>;
+  listPullRequests?(input: ListPullRequestsInput): Promise<PullRequestSummary[]>;
   updatePullRequest?(input: UpdatePullRequestInput): Promise<void>;
   searchIssues?(repoFullName: string, query: string): Promise<GitHubIssue[]>;
   verifyCapabilities?(repoFullName: string): Promise<{ canWrite: boolean; permission: string }>;

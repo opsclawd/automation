@@ -6,6 +6,7 @@ import {
   orchestratorArtifactPathSet,
   isOrchestratorArtifactPath,
   isOrchestratorArtifactPattern,
+  isBlockedOrchestratorCommitArtifact,
   isProtectedArtifactCandidate,
   orchestratorExcludePatterns,
   parseGitStatusPaths,
@@ -40,6 +41,7 @@ describe('orchestrator-artifacts canonical artifact paths', () => {
       'result.json',
       'scratch-files.json',
       '.ai-tmp/scratch-files.json',
+      '.ai-tmp/**',
       'fix-validate-done.marker',
       'plan-review-passed.marker',
       'pr-summary.md',
@@ -60,6 +62,10 @@ describe('orchestrator-artifacts canonical artifact paths', () => {
       'architecture-review.md',
       'architecture-requirements.json',
       'validate/critical-files.json',
+      'validate/failure.json',
+      'validate/validation-result.json',
+      'validate/*.stdout.log',
+      'validate/*.stderr.log',
     ];
     expect(ORCHESTRATOR_ARTIFACT_PATHS).toEqual(expected);
     expect(Object.isFrozen(ORCHESTRATOR_ARTIFACT_PATHS)).toBe(true);
@@ -446,6 +452,12 @@ describe('getGitCommitExcludePathspecs', () => {
     expect(pathspecs).toContain("':(exclude,glob)*.patch'");
     expect(pathspecs).toContain("':(exclude,glob)plan.md'");
     expect(pathspecs).toContain("':(exclude,glob).ai-tmp/scratch-files.json'");
+    expect(pathspecs).toContain("':(exclude,glob).ai-tmp/**'");
+    expect(pathspecs).toContain("':(exclude,glob)validate/failure.json'");
+    expect(pathspecs).toContain("':(exclude,glob)validate/validation-result.json'");
+    expect(pathspecs).toContain("':(exclude,glob)validate/critical-files.json'");
+    expect(pathspecs).toContain("':(exclude,glob)validate/*.stdout.log'");
+    expect(pathspecs).toContain("':(exclude,glob)validate/*.stderr.log'");
   });
 
   it('formats pathspecs string joined with spaces', () => {
@@ -480,5 +492,56 @@ describe('isProtectedArtifactCandidate', () => {
     expect(isProtectedArtifactCandidate('packages/application/src/ports.ts')).toBe(false);
     expect(isProtectedArtifactCandidate('README.md')).toBe(false);
     expect(isProtectedArtifactCandidate('')).toBe(false);
+  });
+});
+
+describe('globstar .ai-tmp/** and validate/* exclusions', () => {
+  it('matches nested .ai-tmp/** and orchestrator validate/* paths in isOrchestratorArtifactPattern', () => {
+    expect(isOrchestratorArtifactPattern('.ai-tmp')).toBe(true);
+    expect(isOrchestratorArtifactPattern('.ai-tmp/vis-check-1/screenshot.png')).toBe(true);
+    expect(isOrchestratorArtifactPattern('.ai-tmp/a/b/c.txt')).toBe(true);
+    expect(isOrchestratorArtifactPattern('validate/failure.json')).toBe(true);
+    expect(isOrchestratorArtifactPattern('validate/validation-result.json')).toBe(true);
+    expect(isOrchestratorArtifactPattern('validate/critical-files.json')).toBe(true);
+    expect(isOrchestratorArtifactPattern('validate/1-lint.stdout.log')).toBe(true);
+    expect(isOrchestratorArtifactPattern('validate/3-test.stderr.log')).toBe(true);
+  });
+
+  it('filters .ai-tmp/**, .ai/**, and orchestrator validate/* in uncommittedSourcePaths', () => {
+    const status = [
+      '?? .ai/run-state.json',
+      '?? .ai-tmp/vis-check-1/screenshot.png',
+      '?? validate/failure.json',
+      '?? validate/1-lint.stdout.log',
+      '?? validate/3-test.stderr.log',
+      '?? validate/index.ts',
+      '?? src/validate/failure.json',
+      ' M src/app.ts',
+    ].join('\n');
+    expect(uncommittedSourcePaths(status)).toEqual([
+      'src/app.ts',
+      'src/validate/failure.json',
+      'validate/index.ts',
+    ]);
+  });
+
+  it('isBlockedOrchestratorCommitArtifact blocks .ai-tmp/** and root validate/* artifacts only', () => {
+    expect(isBlockedOrchestratorCommitArtifact('.ai-tmp')).toBe(true);
+    expect(isBlockedOrchestratorCommitArtifact('.ai-tmp/vis-check-1/screenshot.png')).toBe(true);
+    expect(isBlockedOrchestratorCommitArtifact('./validate/failure.json')).toBe(true);
+    expect(isBlockedOrchestratorCommitArtifact('validate/validation-result.json')).toBe(true);
+    expect(isBlockedOrchestratorCommitArtifact('validate/critical-files.json')).toBe(true);
+    expect(isBlockedOrchestratorCommitArtifact('validate/1-lint.stdout.log')).toBe(true);
+    expect(isBlockedOrchestratorCommitArtifact('validate/3-test.stderr.log')).toBe(true);
+
+    // Guardrail: legitimate validate/ source files and nested validate/ paths must not be blocked
+    expect(isBlockedOrchestratorCommitArtifact('validate/index.ts')).toBe(false);
+    expect(isBlockedOrchestratorCommitArtifact('validate/schema.ts')).toBe(false);
+    expect(isBlockedOrchestratorCommitArtifact('validate/README.md')).toBe(false);
+    expect(isBlockedOrchestratorCommitArtifact('src/validate/failure.json')).toBe(false);
+    expect(isBlockedOrchestratorCommitArtifact('packages/app/validate/1-lint.stdout.log')).toBe(
+      false,
+    );
+    expect(isBlockedOrchestratorCommitArtifact('')).toBe(false);
   });
 });

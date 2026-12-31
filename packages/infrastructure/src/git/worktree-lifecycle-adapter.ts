@@ -12,7 +12,13 @@ import { git, toLiteralGitPathspec } from './git-runner.js';
 
 function globPatternToRegExp(pattern: string): RegExp {
   const regexString =
-    '^' + pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*') + '$';
+    '^' +
+    pattern
+      .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*\*/g, '__GLOBSTAR__')
+      .replace(/\*/g, '[^/]*')
+      .replace(/__GLOBSTAR__/g, '.*') +
+    '$';
   return new RegExp(regexString);
 }
 

@@ -212,4 +212,59 @@ describe('refreshPromotionPr', () => {
 
     expect(github.updatedPrInputs).toHaveLength(0);
   });
+
+  it('updates Status row and Remote CI Status section when ciStatus is provided', async () => {
+    const pr = await github.createPullRequest({
+      repoFullName,
+      baseBranch: 'main',
+      headBranch: 'release/batch-promo-001',
+      title: 'Release batch-promo-001: #101',
+      body: [
+        '## Release Promotion: `batch-promo-001`',
+        '',
+        '| Property | Value |',
+        '| :--- | :--- |',
+        '| **Candidate SHA** | `sha-1` |',
+        '| **Included Issues** | 1 |',
+        '| **Status** | Awaiting Operator Review |',
+        '',
+        '### Linked Issues',
+        '',
+        'Closes #101',
+      ].join('\n'),
+    });
+
+    const batch = {
+      ...createBatch([101]),
+      promotionPrNumber: pr.number,
+      candidateSha: 'sha-1',
+    };
+
+    await refreshPromotionPr({
+      github,
+      repoFullName,
+      prNumber: pr.number,
+      batch,
+      candidateSha: 'sha-1',
+      ciStatus: { state: 'failed', details: 'Failed checks: CI/verify' },
+    });
+
+    const failedPr = await github.getPr(repoFullName, pr.number);
+    expect(failedPr.body).toContain('| **Status** | CI Failed — Action Required |');
+    expect(failedPr.body).toContain('### Remote CI Status');
+    expect(failedPr.body).toContain('Failed checks: CI/verify');
+
+    await refreshPromotionPr({
+      github,
+      repoFullName,
+      prNumber: pr.number,
+      batch,
+      candidateSha: 'sha-1',
+      ciStatus: { state: 'passed' },
+    });
+
+    const passedPr = await github.getPr(repoFullName, pr.number);
+    expect(passedPr.body).toContain('| **Status** | Awaiting Operator Review |');
+    expect(passedPr.body).not.toContain('### Remote CI Status');
+  });
 });
