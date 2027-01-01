@@ -361,6 +361,21 @@ export async function runSingleShotAgentPhase(
 
   const invocationId = AgentInvocationId(ctx.idFactory?.() || randomUUID());
 
+  // Capture live pre-invocation HEAD when mustNotCreateCommit is active so the
+  // contract check detects commits created by THIS invocation rather than
+  // false-positiving on legitimate prior commits (e.g. post-create-pr resumes).
+  let invocationStartCommitSha = startCommitSha;
+  if (config.agentContract.mustNotCreateCommit) {
+    try {
+      const liveHead = (await ctx.git.headCommitSha(ctx.cwd)).trim();
+      if (liveHead) {
+        invocationStartCommitSha = liveHead;
+      }
+    } catch {
+      // Fall back to ctx.startCommitSha when live HEAD cannot be queried.
+    }
+  }
+
   const request: AgentInvocationRequest = {
     profile: config.profile,
     promptPath: promptAbsolutePath,
@@ -369,7 +384,7 @@ export async function runSingleShotAgentPhase(
     runId: ctx.runUuid,
     repoId: ctx.repoFullName,
     phaseId: config.phase as string,
-    startCommitSha,
+    startCommitSha: invocationStartCommitSha,
     resultJsonPath: resolvedResultJsonPath,
     id: invocationId,
     metadata: {

@@ -20,6 +20,7 @@ export const ORCHESTRATOR_ARTIFACT_PATHS = Object.freeze([
   '.ai-tmp/**',
   'fix-validate-done.marker',
   'plan-review-passed.marker',
+  'wait-merge-attempted.marker',
   'pr-summary.md',
   // create-pr writes this itself, then its own clean-worktree guard reads the
   // tree on resume — omitting it made create-pr block on its own output.
@@ -156,7 +157,13 @@ export function isBlockedOrchestratorCommitArtifact(path: string): boolean {
   if (!path || typeof path !== 'string') return false;
   const normalized = path.replace(/\r$/, '').replace(/^(\.\/|\/)+/, '');
   if (!normalized) return false;
-  if (normalized === '.ai-tmp' || normalized.startsWith('.ai-tmp/')) {
+  if (
+    normalized === '.ai-tmp' ||
+    normalized.startsWith('.ai-tmp/') ||
+    normalized === 'wait-merge-attempted.marker' ||
+    normalized === 'fix-validate-done.marker' ||
+    normalized === 'plan-review-passed.marker'
+  ) {
     return true;
   }
   return BLOCKED_VALIDATE_ARTIFACT_PATTERNS.some((regex) => regex.test(normalized));
