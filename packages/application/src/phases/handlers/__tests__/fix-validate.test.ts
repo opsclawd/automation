@@ -761,5 +761,23 @@ describe('ValidateHandler -> FixValidateHandler end-to-end integration', () => {
       expect(result.outcome).toBe('passed');
       expect(runLoop).not.toHaveBeenCalled();
     });
+
+    it('does not trigger unexpected_commit on post-create-pr resume when HEAD already moved ahead of ctx.startCommitSha', async () => {
+      const { ctx, git } = await setupLeanCtx({
+        failure: {
+          kind: 'test_failure',
+          phase: 'validate',
+          message: 'browser tests failed',
+          artifacts: [],
+        },
+      });
+      ctx.startCommitSha = '0'.repeat(40);
+      git.headByCwd.set(ctx.cwd, 'a'.repeat(40));
+
+      const handler = new FixValidateHandler();
+      const result = await handler.run(ctx);
+
+      expect(result.outcome).toBe('passed');
+    });
   });
 });

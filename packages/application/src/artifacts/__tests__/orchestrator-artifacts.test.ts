@@ -44,6 +44,7 @@ describe('orchestrator-artifacts canonical artifact paths', () => {
       '.ai-tmp/**',
       'fix-validate-done.marker',
       'plan-review-passed.marker',
+      'wait-merge-attempted.marker',
       'pr-summary.md',
       'pr-url.txt',
       'finding-ledger.json',
@@ -543,5 +544,15 @@ describe('globstar .ai-tmp/** and validate/* exclusions', () => {
       false,
     );
     expect(isBlockedOrchestratorCommitArtifact('')).toBe(false);
+  });
+
+  it('treats wait-merge-attempted.marker as an orchestrator artifact and blocks committing it', () => {
+    expect(isOrchestratorArtifactPattern('wait-merge-attempted.marker')).toBe(true);
+    expect(isBlockedOrchestratorCommitArtifact('wait-merge-attempted.marker')).toBe(true);
+    expect(isBlockedOrchestratorCommitArtifact('fix-validate-done.marker')).toBe(true);
+    expect(isBlockedOrchestratorCommitArtifact('plan-review-passed.marker')).toBe(true);
+    expect(uncommittedSourcePaths('?? wait-merge-attempted.marker\n M src/app.ts')).toEqual([
+      'src/app.ts',
+    ]);
   });
 });
