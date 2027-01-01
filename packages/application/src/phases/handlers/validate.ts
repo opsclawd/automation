@@ -102,6 +102,18 @@ export class ValidateHandler implements PhaseHandler {
 
   constructor(private readonly opts: ValidateHandlerOpts) {}
 
+  private resolveValidationConfig(ctx: PhaseHandlerContext) {
+    const override = ctx.validation;
+    return {
+      commands: override?.commands ?? this.opts.commands,
+      tiers: override ? override.tiers : this.opts.tiers,
+      commandScopes: override ? override.commandScopes : this.opts.commandScopes,
+      maxTierConcurrency: override ? override.maxTierConcurrency : this.opts.maxTierConcurrency,
+      timeoutSeconds: override?.timeoutSeconds ?? this.opts.timeoutSeconds,
+      narrowByChangedFiles: override?.narrowByChangedFiles,
+    };
+  }
+
   async run(ctx: PhaseHandlerContext): Promise<PhaseResult> {
     const emit = createEventEmitter(ctx, this.phase);
     emit('validate.started', 'info', 'validate started');
@@ -162,7 +174,9 @@ export class ValidateHandler implements PhaseHandler {
       return { outcome: 'failed', failure };
     }
 
-    if (this.opts.commands.length === 0) {
+    const effectiveValidation = this.resolveValidationConfig(ctx);
+
+    if (effectiveValidation.commands.length === 0) {
       const message = 'no validation commands configured (validation.commands is empty)';
       const failure: Failure = {
         runUuid: ctx.runUuid,
@@ -178,7 +192,12 @@ export class ValidateHandler implements PhaseHandler {
       return { outcome: 'failed', failure };
     }
 
-    const unwiredWiringResult = await this.checkUnwiredValidationWiring(ctx, statusOutput, emit);
+    const unwiredWiringResult = await this.checkUnwiredValidationWiring(
+      ctx,
+      statusOutput,
+      emit,
+      effectiveValidation.commands,
+    );
     if (unwiredWiringResult) {
       return unwiredWiringResult;
     }
@@ -187,6 +206,7 @@ export class ValidateHandler implements PhaseHandler {
       ctx,
       statusOutput,
       emit,
+      effectiveValidation,
     );
 
     let passed: boolean;
@@ -201,10 +221,10 @@ export class ValidateHandler implements PhaseHandler {
         logDir: this.opts.logDir,
         commands: plannedCommands,
         ...(plannedTiers ? { tiers: plannedTiers } : {}),
-        ...(this.opts.maxTierConcurrency !== undefined
-          ? { maxTierConcurrency: this.opts.maxTierConcurrency }
+        ...(effectiveValidation.maxTierConcurrency !== undefined
+          ? { maxTierConcurrency: effectiveValidation.maxTierConcurrency }
           : {}),
-        timeoutSeconds: this.opts.timeoutSeconds,
+        timeoutSeconds: effectiveValidation.timeoutSeconds,
         env: {
           GITHUB_REPOSITORY: ctx.repoFullName,
         },
@@ -322,13 +342,18 @@ export class ValidateHandler implements PhaseHandler {
     ctx: PhaseHandlerContext,
     statusOutput: string,
     emit: EventEmitter,
+    effectiveValidation: ReturnType<ValidateHandler['resolveValidationConfig']>,
   ): Promise<{ commands: string[]; tiers?: string[][] }> {
     const fullCommands = {
-      commands: this.opts.commands,
-      ...(this.opts.tiers ? { tiers: this.opts.tiers } : {}),
+      commands: effectiveValidation.commands,
+      ...(effectiveValidation.tiers ? { tiers: effectiveValidation.tiers } : {}),
     };
 
-    if (!this.opts.discoverWorkspacePackages || !ctx.startCommitSha) {
+    if (
+      effectiveValidation.narrowByChangedFiles === false ||
+      !this.opts.discoverWorkspacePackages ||
+      !ctx.startCommitSha
+    ) {
       return fullCommands;
     }
 
@@ -365,9 +390,11 @@ export class ValidateHandler implements PhaseHandler {
         iterationIndex,
         hasStepBaseline: true,
         descriptors: discovery.descriptors,
-        commands: this.opts.commands as ValidationCommand[],
-        ...(this.opts.tiers ? { tiers: this.opts.tiers } : {}),
-        ...(this.opts.commandScopes ? { commandScopes: this.opts.commandScopes } : {}),
+        commands: effectiveValidation.commands as ValidationCommand[],
+        ...(effectiveValidation.tiers ? { tiers: effectiveValidation.tiers } : {}),
+        ...(effectiveValidation.commandScopes
+          ? { commandScopes: effectiveValidation.commandScopes }
+          : {}),
       });
 
       emit('validate.scope_planned', 'info', `validation scope: ${plan.mode}`, {
@@ -403,6 +430,7 @@ export class ValidateHandler implements PhaseHandler {
     ctx: PhaseHandlerContext,
     statusOutput: string,
     emit: EventEmitter,
+    resolvedCommands: string[],
   ): Promise<PhaseResult | undefined> {
     if (!ctx.startCommitSha) return undefined;
 
@@ -467,7 +495,7 @@ export class ValidateHandler implements PhaseHandler {
         ? findUnwiredVitestConfigs({
             createdFiles: [...createdFiles, ...uncommittedCreatedVitestFiles],
             packageJsonScripts,
-            resolvedCommands: this.opts.commands,
+            resolvedCommands,
           })
         : [];
 
@@ -476,7 +504,7 @@ export class ValidateHandler implements PhaseHandler {
         ? findUnwiredModifiedVitestConfigs({
             modifiedFiles: modifiedVitestInputs,
             packageJsonScripts,
-            resolvedCommands: this.opts.commands,
+            resolvedCommands,
           })
         : [];
 
@@ -507,7 +535,7 @@ export class ValidateHandler implements PhaseHandler {
       workflowDiffs.length > 0
         ? findUnwiredCiWorkflowSteps({
             workflowDiffs,
-            resolvedCommands: this.opts.commands,
+            resolvedCommands,
             ...(packageJsonScripts !== undefined ? { packageJsonScripts } : {}),
           })
         : [];

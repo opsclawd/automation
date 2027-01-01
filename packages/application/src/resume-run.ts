@@ -27,6 +27,7 @@ import type {
   WorktreeLifecyclePort,
 } from './ports.js';
 import { orchestratorExcludePatterns } from './artifacts/orchestrator-artifacts.js';
+import { resolvePhaseOrder } from './phases/phase-definitions.js';
 import type { ResumeRunUseCase } from './use-cases.js';
 
 // Acquired before atomic CAS to prevent concurrent workers from claiming the
@@ -189,6 +190,18 @@ export class ResumeRun implements ResumeRunUseCase {
       ...(input.pinnedRuntime !== undefined ? { pinnedRuntime: input.pinnedRuntime } : {}),
     });
 
+    let nextCompletedPhases = reactivated.completedPhases;
+    let nextSkippedPhases = reactivated.skippedPhases;
+    if (input.fromPhase) {
+      const phaseOrder = resolvePhaseOrder(run.executionPolicy).map(String);
+      const fromIdx = phaseOrder.indexOf(input.fromPhase);
+      if (fromIdx !== -1) {
+        const invalidatedPhases = new Set(phaseOrder.slice(fromIdx));
+        nextCompletedPhases = nextCompletedPhases.filter((p) => !invalidatedPhases.has(p));
+        nextSkippedPhases = nextSkippedPhases.filter((p) => !invalidatedPhases.has(p));
+      }
+    }
+
     const savedSteps: Step[] = [];
     let savedPhase: Phase | undefined;
     if (input.fromPhase) {
@@ -207,8 +220,8 @@ export class ResumeRun implements ResumeRunUseCase {
         currentPhase: null,
         completedAt: null,
         failureReason: null,
-        completedPhases: reactivated.completedPhases,
-        skippedPhases: reactivated.skippedPhases,
+        completedPhases: nextCompletedPhases,
+        skippedPhases: nextSkippedPhases,
         ...(input.pinnedRuntime !== undefined ? { pinnedRuntime: reactivated.pinnedRuntime } : {}),
       },
       run.status,
