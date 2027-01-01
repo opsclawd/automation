@@ -180,7 +180,7 @@ export class ImplementHandler implements PhaseHandler {
     }
 
     // 7. Invoke agent single-shot
-    const selfVerifyCommands = this.opts.selfVerifyCommands ?? ctx.selfVerifyCommands;
+    const selfVerifyCommands = ctx.selfVerifyCommands ?? this.opts.selfVerifyCommands;
     const runResult = await runSingleShotAgentPhase(ctx, {
       phase: this.phase,
       profile,

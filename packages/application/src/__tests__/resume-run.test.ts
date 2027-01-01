@@ -1003,4 +1003,57 @@ describe('ResumeRun', () => {
     expect(restored.status).toBe('failed');
     expect(restored.pinnedRuntime).toBe('claude-code');
   });
+
+  it('prunes fromPhase and downstream phases from completedPhases and skippedPhases (#1336)', async () => {
+    const runRepo = new FakeRunRepository();
+    runRepo.addRun(
+      makeRun({
+        status: 'failed',
+        executionPolicy: 'strict',
+        completedPhases: [
+          'read_issue',
+          'plan-design',
+          'architecture-review',
+          'implement',
+          'validate',
+          'spec-review',
+          'quality-review',
+          'create-pr',
+        ],
+        skippedPhases: ['fix-validate', 'fix-review', 'follow-up-review'],
+      }),
+    );
+    const repos = new FakeRepositoryPort([seededRepo]);
+    const leases = new FakeWorkerLeasePort();
+    const queue = new FakeJobQueuePort(repos);
+    const stepRepo = new FakeStepRepository();
+    const phaseRepo = new FakePhaseRepository();
+
+    const usecase = new ResumeRun({
+      runRepository: runRepo,
+      repos,
+      leases,
+      queue,
+      stepRepo,
+      phaseRepo,
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      now: fixedNow,
+    });
+
+    await usecase.transition({
+      runId: rid('run-1'),
+      workerId: wid('w-1'),
+      fromPhase: 'validate',
+    });
+
+    const resumed = runRepo.findByUuid('run-1')!;
+    expect(resumed.status).toBe('running');
+    expect(resumed.completedPhases).toEqual([
+      'read_issue',
+      'plan-design',
+      'architecture-review',
+      'implement',
+    ]);
+    expect(resumed.skippedPhases).toEqual([]);
+  });
 });

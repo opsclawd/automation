@@ -1358,4 +1358,32 @@ describe('ValidateHandler', () => {
       expect(validation.lastInput?.maxTierConcurrency).toBeUndefined();
     });
   });
+
+  describe('per-repository ctx.validation override (#1336)', () => {
+    it('prefers ctx.validation commands, tiers, maxTierConcurrency, and timeoutSeconds over handler defaults', async () => {
+      const { runValidation, validation } = deps('passed');
+      const { ctx } = makeCtx();
+      ctx.validation = {
+        commands: ['pnpm -r build', 'pnpm test:browser'],
+        tiers: [['pnpm -r build'], ['pnpm test:browser']],
+        maxTierConcurrency: 2,
+        timeoutSeconds: 900,
+      };
+
+      const res = await new ValidateHandler({
+        runValidation,
+        commands: ['pnpm build', 'pnpm test'],
+        tiers: [['pnpm build'], ['pnpm test']],
+        timeoutSeconds: 600,
+        logDir: '/tmp/wt/.ai-runs/r1/validate',
+        fixValidateEnabled: true,
+      }).run(ctx);
+
+      expect(res.outcome).toBe('passed');
+      expect(validation.lastInput?.commands).toEqual(['pnpm -r build', 'pnpm test:browser']);
+      expect(validation.lastInput?.tiers).toEqual([['pnpm -r build'], ['pnpm test:browser']]);
+      expect(validation.lastInput?.maxTierConcurrency).toBe(2);
+      expect(validation.lastInput?.timeoutSeconds).toBe(900);
+    });
+  });
 });

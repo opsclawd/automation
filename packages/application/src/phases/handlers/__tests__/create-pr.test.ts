@@ -8,6 +8,7 @@ import {
 import { FakeArtifactStore, FakeGitPort, FakeGitHubPort } from '../../../test-doubles/index.js';
 import { ProtectedArtifactCollisionError } from '../../../ports/git-port.js';
 import type { PhaseHandlerContext } from '../../handler.js';
+import type { RunValidation } from '../../../run-validation.js';
 import type { OrchestratorEvent } from '@ai-sdlc/shared';
 
 /** IMPORTANT: must NOT seed artifacts — absence/fallback tests rely on empty store. */
@@ -1259,5 +1260,70 @@ describe('CreatePrHandler — pre-PR orchestrator artifact guard', () => {
 
     expect(res.outcome).toBe('passed');
     expect(github.createdPrInputs).toHaveLength(1);
+  });
+});
+
+describe('CreatePrHandler — multi-repo revalidation and existing open PR push (#1336)', () => {
+  it('pushes head branch to remote when reusing an existing open PR', async () => {
+    const { artifacts, github, git, ctx, events } = await build();
+    const existingUrl = 'https://github.com/acme/widgets/pull/42';
+    github.prs.set('acme/widgets/42', {
+      number: 42,
+      url: existingUrl,
+      state: 'open',
+      headRefName: 'feat/issue-7',
+    });
+    await artifacts.write({
+      runId: ctx.runUuid,
+      relativePath: 'pr-url.txt',
+      contents: existingUrl + '\n',
+    });
+
+    const res = await HANDLER.run(ctx);
+
+    expect(res.outcome).toBe('passed');
+    expect(git.pushes).toHaveLength(1);
+    expect(git.pushes[0]).toMatchObject({ branch: 'feat/issue-7' });
+    expect(events.some((e) => e.type === 'pr.reused')).toBe(true);
+    expect(github.createdPrInputs).toHaveLength(0);
+  });
+
+  it('uses ctx.validation commands, tiers, maxTierConcurrency, and timeoutSeconds when revalidating stale HEAD', async () => {
+    const executeSpy = vi.fn().mockResolvedValue({ passed: true });
+    const handler = new CreatePrHandler({
+      headBranch: () => 'feat/issue-7',
+      revalidate: {
+        runValidation: { execute: executeSpy } as unknown as RunValidation,
+        commands: ['pnpm build'],
+        timeoutSeconds: 600,
+        logDir: '/tmp/reval',
+      },
+    });
+    const { artifacts, ctx } = await build({
+      validation: {
+        commands: ['pnpm -r build', 'pnpm test:browser'],
+        tiers: [['pnpm -r build'], ['pnpm test:browser']],
+        maxTierConcurrency: 2,
+        timeoutSeconds: 900,
+      },
+    });
+    await artifacts.write({
+      runId: ctx.runUuid,
+      relativePath: 'validation.headsha',
+      contents: 'stale-sha\n',
+    });
+
+    const res = await handler.run(ctx);
+
+    expect(res.outcome).toBe('passed');
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    expect(executeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        commands: ['pnpm -r build', 'pnpm test:browser'],
+        tiers: [['pnpm -r build'], ['pnpm test:browser']],
+        maxTierConcurrency: 2,
+        timeoutSeconds: 900,
+      }),
+    );
   });
 });

@@ -11,6 +11,15 @@ import type { EventRepositoryPort } from '../ports/event-repository-port.js';
 import type { StructuredResultRepairPort } from '../ports/structured-result-repair-port.js';
 import type { CleanReviewFixtureStorePort } from '../ports/clean-review-fixture-store-port.js';
 
+export interface PhaseValidationConfig {
+  commands: string[];
+  tiers?: string[][] | undefined;
+  commandScopes?: Record<string, string[]> | undefined;
+  maxTierConcurrency?: number | undefined;
+  timeoutSeconds: number;
+  narrowByChangedFiles?: boolean | undefined;
+}
+
 export interface PhaseHandlerContext {
   runId: string;
   runUuid: string;
@@ -53,6 +62,7 @@ export interface PhaseHandlerContext {
    */
   priorPhaseName?: string;
   selfVerifyCommands?: string[] | undefined;
+  validation?: PhaseValidationConfig | undefined;
   governanceProtectedPaths?: string[] | undefined;
   allowProtectedPaths?: string[] | undefined;
   /** Issue numbers admitted to the current release batch, when batch-scoped. */
@@ -120,6 +130,8 @@ export type PhaseHandlerContextFactory = (
     | 'repair'
     | 'priorPhaseName'
     | 'selfVerifyCommands'
+    | 'validation'
+    | 'governanceProtectedPaths'
     | 'allowProtectedPaths'
     | 'batchIssueNumbers'
   >,
@@ -145,6 +157,8 @@ export type PhaseHandlerContextFactory = (
       | 'repair'
       | 'priorPhaseName'
       | 'selfVerifyCommands'
+      | 'validation'
+      | 'governanceProtectedPaths'
       | 'allowProtectedPaths'
       | 'batchIssueNumbers'
     >
@@ -171,6 +185,8 @@ export function buildPhaseHandlerContext(
     | 'repair'
     | 'priorPhaseName'
     | 'selfVerifyCommands'
+    | 'validation'
+    | 'governanceProtectedPaths'
     | 'allowProtectedPaths'
     | 'batchIssueNumbers'
   >,
@@ -194,6 +210,8 @@ export function buildPhaseHandlerContext(
       | 'repair'
       | 'priorPhaseName'
       | 'selfVerifyCommands'
+      | 'validation'
+      | 'governanceProtectedPaths'
       | 'allowProtectedPaths'
       | 'batchIssueNumbers'
     >

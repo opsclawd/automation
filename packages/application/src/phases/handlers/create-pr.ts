@@ -34,6 +34,8 @@ export interface CreatePrHandlerOpts {
   revalidate?: {
     runValidation: RunValidation;
     commands: string[];
+    tiers?: string[][];
+    maxTierConcurrency?: number;
     timeoutSeconds: number;
     logDir: string;
   };
@@ -220,13 +222,21 @@ export class CreatePrHandler implements PhaseHandler {
       emit('create_pr.revalidating', 'info', `${staleMsg} Re-validating current HEAD.`);
       let revalidated = false;
       try {
+        const revalCommands = ctx.validation?.commands ?? this.opts.revalidate.commands;
+        const revalTiers = ctx.validation ? ctx.validation.tiers : this.opts.revalidate.tiers;
+        const revalMaxConcurrency = ctx.validation
+          ? ctx.validation.maxTierConcurrency
+          : this.opts.revalidate.maxTierConcurrency;
+        const revalTimeout = ctx.validation?.timeoutSeconds ?? this.opts.revalidate.timeoutSeconds;
         const result = await this.opts.revalidate.runValidation.execute({
           runId: RunId(ctx.runUuid),
           phaseId: this.phase,
           cwd: ctx.cwd,
           logDir: this.opts.revalidate.logDir,
-          commands: this.opts.revalidate.commands,
-          timeoutSeconds: this.opts.revalidate.timeoutSeconds,
+          commands: revalCommands,
+          ...(revalTiers ? { tiers: revalTiers } : {}),
+          ...(revalMaxConcurrency !== undefined ? { maxTierConcurrency: revalMaxConcurrency } : {}),
+          timeoutSeconds: revalTimeout,
           env: { GITHUB_REPOSITORY: ctx.repoFullName },
         });
         revalidated = result.passed;
@@ -305,6 +315,21 @@ export class CreatePrHandler implements PhaseHandler {
       }
 
       if (existingPr.state === 'open') {
+        const reuseHeadBranch = this.opts.headBranch(ctx);
+        try {
+          await ctx.git.push({ cwd: ctx.cwd, branch: reuseHeadBranch });
+        } catch (e) {
+          const msg = `failed to push branch ${reuseHeadBranch}: ${(e as Error).message}`;
+          emit('create_pr.failed', 'error', msg);
+          return this._fail(
+            ctx,
+            'git_failed',
+            msg,
+            true,
+            'Check git remote/auth state; resume create-pr.',
+            writtenArtifacts,
+          );
+        }
         emit('pr.reused', 'info', `reusing existing PR url ${prUrl}`, { url: prUrl });
         try {
           await ctx.github.updateIssueLabels(ctx.repoFullName, ctx.issueNumber, {

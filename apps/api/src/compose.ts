@@ -156,7 +156,6 @@ import { findRepoRoot } from './cli/target-repo-root.js';
 import {
   ConfigError,
   DEFAULT_FIRST_REVIEW_GRACE_WINDOW_SECONDS,
-  loadConfig,
   loadLayeredConfig,
   type LoadedConfig,
   type OrchestratorConfig,
@@ -2061,6 +2060,18 @@ export function composeRoot(opts: ComposeOptions): Container {
     }
     let config = applyCliOverrides(layered.config, opts);
     loadedSelfVerifyCommands = config.validation.selfVerifyCommands;
+    const resolveConfigForTargetRoot = (repoRootPath: string): OrchestratorConfig => {
+      try {
+        const effectiveTarget = repoRootPath !== effectiveRepoRoot ? repoRootPath : undefined;
+        const repoLayered = loadLayeredConfig({
+          automationRoot: effectiveRepoRoot,
+          ...(effectiveTarget !== undefined ? { targetRoot: effectiveTarget } : {}),
+        });
+        return applyCliOverrides(repoLayered.config, opts);
+      } catch {
+        return config;
+      }
+    };
     const _fingerprint = layered.fingerprint;
     const _sources = layered.sources;
     if (config.agent && config.agent.profiles) {
@@ -2386,7 +2397,12 @@ export function composeRoot(opts: ComposeOptions): Container {
       };
 
       const runRevalidation = async (ctx: ValidateFixStepContext): Promise<RevalidationResult> => {
-        const runDir = runRepository.findByUuid(String(ctx.runId))?.displayId ?? String(ctx.runId);
+        const runRecord = runRepository.findByUuid(String(ctx.runId));
+        const runDir = runRecord?.displayId ?? String(ctx.runId);
+        const repoForReval = runRecord ? registryBackedRepo.findById(runRecord.repoId) : undefined;
+        const revalConfig = resolveConfigForTargetRoot(
+          repoForReval ? repoForReval.localBasePath : targetRoot,
+        );
         const revalidateLogDir = join(
           runsDir,
           runDir,
@@ -2401,9 +2417,12 @@ export function composeRoot(opts: ComposeOptions): Container {
           phaseId: PhaseName('validate'),
           cwd: ctx.cwd,
           logDir: revalidateLogDir,
-          commands: [...config.validation.commands, ...taskValidationCommands],
-          ...(config.validation.tiers ? { tiers: config.validation.tiers } : {}),
-          timeoutSeconds: config.validation.timeout,
+          commands: [...revalConfig.validation.commands, ...taskValidationCommands],
+          ...(revalConfig.validation.tiers ? { tiers: revalConfig.validation.tiers } : {}),
+          ...(revalConfig.validation.maxTierConcurrency !== undefined
+            ? { maxTierConcurrency: revalConfig.validation.maxTierConcurrency }
+            : {}),
+          timeoutSeconds: revalConfig.validation.timeout,
           env: {
             GITHUB_REPOSITORY: ctx.repoId,
           },
@@ -2433,7 +2452,7 @@ export function composeRoot(opts: ComposeOptions): Container {
             revalidateLogDir,
             cwd: ctx.cwd,
             repoId: ctx.repoId,
-            config,
+            config: revalConfig,
             runValidation,
             validationAdapter,
             eventBus: persistingEventBus,
@@ -2613,6 +2632,7 @@ export function composeRoot(opts: ComposeOptions): Container {
         const repoRootPath = repo ? repo.localBasePath : targetRoot;
         const repoFullName = repo ? repo.fullName : (resolvedRepoFullName ?? '');
         const defaultBranch = repo ? repo.defaultBranch : resolvedDefaultBranch;
+        const repoConfig = resolveConfigForTargetRoot(repoRootPath);
 
         const cwd = join(repoRootPath, '.ai-worktrees', `issue-${run.issueNumber}`);
         const startCommitSha = runRepository.findByUuid(run.uuid)?.startCommitSha;
@@ -2635,7 +2655,7 @@ export function composeRoot(opts: ComposeOptions): Container {
             now: () => new Date(),
           },
           {
-            executionPolicy: run.executionPolicy ?? config.executionPolicy ?? 'standard',
+            executionPolicy: run.executionPolicy ?? repoConfig.executionPolicy ?? 'standard',
             promptsRoot: join(effectiveRepoRoot, 'prompts'),
             automationRoot: effectiveRepoRoot,
             targetRoot: repoRootPath,
@@ -2644,6 +2664,26 @@ export function composeRoot(opts: ComposeOptions): Container {
             ...(startCommitSha ? { startCommitSha } : {}),
             ...(priorPhaseName ? { priorPhaseName } : {}),
             ...(batchIssueNumbers ? { batchIssueNumbers } : {}),
+            ...(repoConfig.validation.selfVerifyCommands !== undefined
+              ? { selfVerifyCommands: repoConfig.validation.selfVerifyCommands }
+              : {}),
+            validation: {
+              commands: repoConfig.validation.commands,
+              ...(repoConfig.validation.tiers ? { tiers: repoConfig.validation.tiers } : {}),
+              ...(repoConfig.validation.commandScopes
+                ? { commandScopes: repoConfig.validation.commandScopes }
+                : {}),
+              ...(repoConfig.validation.maxTierConcurrency !== undefined
+                ? { maxTierConcurrency: repoConfig.validation.maxTierConcurrency }
+                : {}),
+              timeoutSeconds: repoConfig.validation.timeout,
+              ...(repoConfig.validation.narrowByChangedFiles !== undefined
+                ? { narrowByChangedFiles: repoConfig.validation.narrowByChangedFiles }
+                : {}),
+            },
+            ...(repoConfig.governance?.protectedPaths !== undefined
+              ? { governanceProtectedPaths: repoConfig.governance.protectedPaths }
+              : {}),
             ...(opts.allowProtectedPaths !== undefined
               ? { allowProtectedPaths: opts.allowProtectedPaths }
               : {}),
@@ -2835,6 +2875,10 @@ export function composeRoot(opts: ComposeOptions): Container {
           revalidate: {
             runValidation,
             commands: config.validation.commands,
+            ...(config.validation.tiers ? { tiers: config.validation.tiers } : {}),
+            ...(config.validation.maxTierConcurrency !== undefined
+              ? { maxTierConcurrency: config.validation.maxTierConcurrency }
+              : {}),
             timeoutSeconds: config.validation.timeout,
             logDir: join(runsDir, 'create-pr-revalidate'),
           },
@@ -3252,8 +3296,16 @@ export function composeRoot(opts: ComposeOptions): Container {
       },
       verifyBuildPasses: async ({ cwd, runId }) => {
         try {
-          const config = loadConfig(cwd);
-          if (!config.validation?.commands?.length) {
+          const runRecord = runRepository.findByUuid(runId);
+          const repo = runRecord ? registryBackedRepo.findById(runRecord.repoId) : undefined;
+          const repoRootPath = repo ? repo.localBasePath : cwd;
+          const effectiveTarget = repoRootPath !== effectiveRepoRoot ? repoRootPath : undefined;
+          const loaded = loadLayeredConfig({
+            automationRoot: effectiveRepoRoot,
+            ...(effectiveTarget !== undefined ? { targetRoot: effectiveTarget } : {}),
+          });
+          const buildConfig = applyCliOverrides(loaded.config, opts);
+          if (!buildConfig.validation?.commands?.length) {
             try {
               persistingEventBus.publish(runId, {
                 runId,
@@ -3268,10 +3320,8 @@ export function composeRoot(opts: ComposeOptions): Container {
             return { passed: true };
           }
           const buildCheckId = `pr-review-build-check-${randomUUID()}`;
-          const runRecord = runRepository.findByUuid(runId);
           const runDir = runRecord?.displayId ?? runId;
           const logDir = join(runsDir, runDir, buildCheckId);
-          const repo = runRecord ? registryBackedRepo.findById(runRecord.repoId) : undefined;
           const repoFullName = repo ? repo.fullName : (resolvedRepoFullName ?? '');
 
           const result = await runValidation.execute({
@@ -3280,9 +3330,12 @@ export function composeRoot(opts: ComposeOptions): Container {
             cwd,
             logDir,
             logPathPrefix: buildCheckId,
-            commands: config.validation.commands,
-            ...(config.validation.tiers ? { tiers: config.validation.tiers } : {}),
-            timeoutSeconds: config.validation.timeout,
+            commands: buildConfig.validation.commands,
+            ...(buildConfig.validation.tiers ? { tiers: buildConfig.validation.tiers } : {}),
+            ...(buildConfig.validation.maxTierConcurrency !== undefined
+              ? { maxTierConcurrency: buildConfig.validation.maxTierConcurrency }
+              : {}),
+            timeoutSeconds: buildConfig.validation.timeout,
             env: {
               GITHUB_REPOSITORY: repoFullName,
             },

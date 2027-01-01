@@ -81,7 +81,7 @@ export class FixReviewHandler implements PhaseHandler {
       criticalFiles = [];
     }
     const validationCriticalWarning = formatValidationCriticalFilesWarning(criticalFiles);
-    const selfVerifyCommands = this.opts.selfVerifyCommands ?? ctx.selfVerifyCommands;
+    const selfVerifyCommands = ctx.selfVerifyCommands ?? this.opts.selfVerifyCommands;
 
     // Verify startCommitSha baseline commit is present to protect pre-existing repository files
     if (!ctx.startCommitSha || ctx.startCommitSha.trim() === '') {
