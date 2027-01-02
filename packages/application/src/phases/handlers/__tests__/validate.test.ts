@@ -1386,4 +1386,53 @@ describe('ValidateHandler', () => {
       expect(validation.lastInput?.timeoutSeconds).toBe(900);
     });
   });
+
+  describe('validation side-effect detection (#1339)', () => {
+    it('emits validate.side_effect_files warning only for newly introduced dirty worktree files', async () => {
+      const { runValidation, validation } = deps('passed');
+      const { ctx, events } = makeCtx();
+      ctx.executionPolicy = 'strict';
+      ctx.git.statusByCwd.set('/tmp/wt', ' M src/app.ts\n');
+
+      const origRun = validation.run.bind(validation);
+      validation.run = async (input) => {
+        ctx.git.statusByCwd.set(
+          '/tmp/wt',
+          ' M src/app.ts\n?? apps/orchestrator/.data/validation-runs/RUN-1.json\n',
+        );
+        return origRun(input);
+      };
+
+      const res = await new ValidateHandler({
+        runValidation,
+        commands: ['pnpm test'],
+        timeoutSeconds: 300,
+        logDir: '/tmp/wt/.ai-runs/r1/validate',
+        fixValidateEnabled: true,
+      }).run(ctx);
+
+      expect(res.outcome).toBe('passed');
+      const sideEffectEvent = events.find((e) => e.type === 'validate.side_effect_files');
+      expect(sideEffectEvent).toBeDefined();
+      expect(sideEffectEvent?.metadata).toMatchObject({
+        paths: ['apps/orchestrator/.data/validation-runs/RUN-1.json'],
+      });
+    });
+
+    it('does not emit validate.side_effect_files when validation leaves worktree unchanged', async () => {
+      const { runValidation } = deps('passed');
+      const { ctx, events } = makeCtx();
+
+      const res = await new ValidateHandler({
+        runValidation,
+        commands: ['pnpm test'],
+        timeoutSeconds: 300,
+        logDir: '/tmp/wt/.ai-runs/r1/validate',
+        fixValidateEnabled: true,
+      }).run(ctx);
+
+      expect(res.outcome).toBe('passed');
+      expect(events.find((e) => e.type === 'validate.side_effect_files')).toBeUndefined();
+    });
+  });
 });

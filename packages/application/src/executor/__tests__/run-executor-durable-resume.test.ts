@@ -2238,4 +2238,189 @@ describe('RunExecutor durable resume', () => {
       expect.any(Error),
     );
   });
+
+  it('bypasses exhausted review-convergence loop when explicitly resumed with resumeFromPhase create-pr (#1339)', async () => {
+    const artifacts = new FakeArtifactStore();
+    const run = makeRun({
+      executionPolicy: 'strict',
+      completedPhases: [
+        'read_issue',
+        'plan-design',
+        'architecture-review',
+        'implement',
+        'validate',
+        'spec-review',
+        'quality-review',
+      ],
+      startCommitSha: 'base-sha',
+    });
+    await artifacts.write({
+      runId: run.uuid,
+      relativePath: 'review-convergence.json',
+      contents: JSON.stringify({
+        iteration: 3,
+        subStep: 'follow-up-review',
+        verdict: 'REQUEST_CHANGES',
+      }),
+    });
+    await artifacts.write({
+      runId: run.uuid,
+      relativePath: 'pr-url.txt',
+      contents: 'https://github.com/acme/widgets/pull/99\n',
+    });
+
+    const registry = new PhaseHandlerRegistry();
+    const followUpSpy = vi.fn();
+    const createPrSpy = vi.fn();
+    const waitMergeSpy = vi.fn();
+    registerPassThroughHandlers(registry, vi.fn());
+    registry.register({
+      phase: makePhaseName('follow-up-review'),
+      run: async () => {
+        followUpSpy();
+        return { outcome: 'passed' };
+      },
+    });
+    registry.register({
+      phase: makePhaseName('create-pr'),
+      run: async () => {
+        createPrSpy();
+        return { outcome: 'passed' };
+      },
+    });
+    registry.register({
+      phase: makePhaseName('wait-merge'),
+      run: async () => {
+        waitMergeSpy();
+        return { outcome: 'passed' };
+      },
+    });
+
+    const deps = makeDeps({
+      registry,
+      contextFactory: (_r) =>
+        ({
+          runId: run.displayId,
+          runUuid: run.uuid,
+          repoFullName: 'acme/widgets',
+          issueNumber: 42,
+          cwd: '/tmp/worktree',
+          artifacts,
+          git: {
+            headCommitSha: vi.fn().mockResolvedValue('base-sha'),
+            status: vi.fn().mockResolvedValue(''),
+          },
+          events: { publish: vi.fn(), subscribe: vi.fn().mockReturnValue(() => {}) },
+          now: () => FIXED_NOW,
+        }) as unknown as PhaseHandlerContext,
+    });
+
+    const result = await new RunExecutor(deps).execute({
+      run,
+      skip: [],
+      presentArtifacts: [],
+      resumeFromPhase: 'create-pr',
+    });
+
+    expect(result.run.status).toBe('passed');
+    expect(followUpSpy).not.toHaveBeenCalled();
+    expect(createPrSpy).toHaveBeenCalledTimes(1);
+    expect(waitMergeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('jumps directly to wait-merge when explicitly resumed with resumeFromPhase wait-merge (#1339)', async () => {
+    const artifacts = new FakeArtifactStore();
+    const run = makeRun({
+      executionPolicy: 'strict',
+      completedPhases: [
+        'read_issue',
+        'plan-design',
+        'architecture-review',
+        'implement',
+        'validate',
+      ],
+      startCommitSha: 'base-sha',
+    });
+    await artifacts.write({
+      runId: run.uuid,
+      relativePath: 'review-convergence.json',
+      contents: JSON.stringify({
+        iteration: 3,
+        subStep: 'follow-up-review',
+        verdict: 'REQUEST_CHANGES',
+      }),
+    });
+    await artifacts.write({
+      runId: run.uuid,
+      relativePath: 'pr-url.txt',
+      contents: 'https://github.com/acme/widgets/pull/99\n',
+    });
+
+    const registry = new PhaseHandlerRegistry();
+    const validateSpy = vi.fn();
+    const followUpSpy = vi.fn();
+    const createPrSpy = vi.fn();
+    const waitMergeSpy = vi.fn();
+    registerPassThroughHandlers(registry, vi.fn());
+    registry.register({
+      phase: makePhaseName('validate'),
+      run: async () => {
+        validateSpy();
+        return { outcome: 'passed' };
+      },
+    });
+    registry.register({
+      phase: makePhaseName('follow-up-review'),
+      run: async () => {
+        followUpSpy();
+        return { outcome: 'passed' };
+      },
+    });
+    registry.register({
+      phase: makePhaseName('create-pr'),
+      run: async () => {
+        createPrSpy();
+        return { outcome: 'passed' };
+      },
+    });
+    registry.register({
+      phase: makePhaseName('wait-merge'),
+      run: async () => {
+        waitMergeSpy();
+        return { outcome: 'passed' };
+      },
+    });
+
+    const deps = makeDeps({
+      registry,
+      contextFactory: (_r) =>
+        ({
+          runId: run.displayId,
+          runUuid: run.uuid,
+          repoFullName: 'acme/widgets',
+          issueNumber: 42,
+          cwd: '/tmp/worktree',
+          artifacts,
+          git: {
+            headCommitSha: vi.fn().mockResolvedValue('moved-head-sha'),
+            status: vi.fn().mockResolvedValue(''),
+          },
+          events: { publish: vi.fn(), subscribe: vi.fn().mockReturnValue(() => {}) },
+          now: () => FIXED_NOW,
+        }) as unknown as PhaseHandlerContext,
+    });
+
+    const result = await new RunExecutor(deps).execute({
+      run,
+      skip: [],
+      presentArtifacts: [],
+      resumeFromPhase: 'wait-merge',
+    });
+
+    expect(result.run.status).toBe('passed');
+    expect(validateSpy).not.toHaveBeenCalled();
+    expect(followUpSpy).not.toHaveBeenCalled();
+    expect(createPrSpy).not.toHaveBeenCalled();
+    expect(waitMergeSpy).toHaveBeenCalledTimes(1);
+  });
 });

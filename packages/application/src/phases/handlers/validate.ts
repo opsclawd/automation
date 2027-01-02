@@ -250,6 +250,26 @@ export class ValidateHandler implements PhaseHandler {
       return { outcome: 'failed', failure };
     }
 
+    // Detect non-orchestrator worktree mutations introduced by validation commands
+    // themselves (e.g., exit-gate scripts writing into untracked repo paths).
+    try {
+      const postStatusOutput = await ctx.git.status(ctx.cwd);
+      const preDirtySet = new Set(dirtyPaths);
+      const sideEffectPaths = uncommittedSourcePaths(postStatusOutput).filter(
+        (p) => !preDirtySet.has(p),
+      );
+      if (sideEffectPaths.length > 0) {
+        emit(
+          'validate.side_effect_files',
+          'warn',
+          `validation commands created or modified worktree files: ${formatDirtyPaths(sideEffectPaths)}`,
+          { paths: sideEffectPaths },
+        );
+      }
+    } catch {
+      // Best-effort diagnostic only; never fail validation on post-status check.
+    }
+
     if (passed) {
       try {
         await ctx.artifacts.write({
