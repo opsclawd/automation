@@ -2376,6 +2376,9 @@ export function buildProgram(buildOpts?: BuildProgramOptions): Command {
                   skip: [],
                   presentArtifacts: [],
                   resumeDisposition: effectiveDisposition,
+                  ...(opts.fromPhase
+                    ? { resumeFromPhase: plan.targetPhase ?? opts.fromPhase }
+                    : {}),
                   ...(opts.allowProtectedPath !== undefined
                     ? { allowProtectedPaths: opts.allowProtectedPath }
                     : {}),

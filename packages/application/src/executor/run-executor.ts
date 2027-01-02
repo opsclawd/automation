@@ -75,6 +75,7 @@ export interface ExecuteRunInput {
   skip: PhaseName[];
   presentArtifacts: string[];
   resumeDisposition?: ResumeDisposition;
+  resumeFromPhase?: string;
   reviewConvergenceMaxIterations?: number;
   allowProtectedPaths?: string[];
 }
@@ -1299,7 +1300,8 @@ export class RunExecutor {
     );
     const initialValidationFreshness = await verifyValidationFreshness(leanCtx);
     const shouldRunInitialValidation =
-      !state.completedSet.has('validate') || !initialValidationFreshness.fresh;
+      !state.completedSet.has('validate') ||
+      (input.resumeFromPhase !== 'wait-merge' && !initialValidationFreshness.fresh);
 
     if (shouldRunInitialValidation) {
       const step = await this.executeSinglePhase(PhaseName('validate'), run, state, {
@@ -1353,7 +1355,9 @@ export class RunExecutor {
     // 5. Review & Convergence (#1107 Coordination)
     const prAlreadyCompleted =
       state.completedSet.has('create-pr') || state.completedSet.has('wait-merge');
-    if (!prAlreadyCompleted) {
+    const explicitPostReviewResume =
+      input.resumeFromPhase === 'create-pr' || input.resumeFromPhase === 'wait-merge';
+    if (!prAlreadyCompleted && !explicitPostReviewResume) {
       const specReviewName = PhaseName('spec-review');
       const qualityReviewName = PhaseName('quality-review');
       const ctx = this.buildContext(
@@ -1633,13 +1637,20 @@ export class RunExecutor {
     }
 
     // 6. create-pr
-    if (!state.completedSet.has('create-pr')) {
+    if (!state.completedSet.has('create-pr') && input.resumeFromPhase !== 'wait-merge') {
       const step = await this.executeSinglePhase(PhaseName('create-pr'), run, state);
       if (step.status === 'terminal') return step.terminalResult!;
     }
 
     // 7. wait-merge (terminal CI / merge waiting, strictly wait-merge)
     if (!state.completedSet.has('wait-merge')) {
+      if (
+        input.resumeFromPhase === 'wait-merge' &&
+        state.storedArtifacts?.has('pr-url.txt') &&
+        !state.presentArtifacts.includes('pr-url.txt')
+      ) {
+        state.presentArtifacts.push('pr-url.txt');
+      }
       const step = await this.executeSinglePhase(PhaseName('wait-merge'), run, state);
       if (step.status === 'terminal') return step.terminalResult!;
     }
